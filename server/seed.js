@@ -1,0 +1,218 @@
+// seed.js — Criação das tabelas e semeadura inicial do TT Training.
+//
+// Idempotente: pode rodar a cada inicialização do servidor. Os exercícios do
+// catálogo (120) e os modelos de treino (5) vêm dos arquivos JSON em ./data
+// e são inseridos por id — se já existirem, nada muda.
+
+const fs = require('fs');
+const path = require('path');
+const { isPostgres, exec, query, get, run } = require('./db');
+
+const DATA_DIR = path.join(__dirname, 'data');
+
+// Tipos por dialeto.
+const ID = () => (isPostgres ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT');
+const BOOL = () => (isPostgres ? 'BOOLEAN' : 'INTEGER');
+const TS = () => (isPostgres ? 'TIMESTAMPTZ' : 'TEXT');
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS trainers (
+  id ${ID()},
+  name TEXT NOT NULL,
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  gym TEXT,
+  is_owner ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'FALSE' : '0'},
+  plan TEXT NOT NULL DEFAULT 'free',
+  trial_until ${TS()} NOT NULL,
+  plan_paid_until ${TS()},
+  created_at ${TS()} NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS students (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  name TEXT NOT NULL,
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  must_change_password ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'FALSE' : '0'},
+  active ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'TRUE' : '1'},
+  created_at ${TS()} NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS exercises (
+  id ${ID()},
+  name TEXT NOT NULL,
+  group_name TEXT NOT NULL,
+  type TEXT,
+  video_title TEXT,
+  channel TEXT,
+  youtube_url TEXT,
+  video_id TEXT,
+  shorts ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'FALSE' : '0'},
+  note TEXT,
+  created_by_trainer_id INTEGER REFERENCES trainers(id)
+);
+
+CREATE TABLE IF NOT EXISTS exercise_overrides (
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+  youtube_url TEXT,
+  video_id TEXT,
+  video_title TEXT,
+  PRIMARY KEY (trainer_id, exercise_id)
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  goal TEXT,
+  frequency TEXT,
+  division TEXT,
+  description TEXT,
+  data TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workouts (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  name TEXT NOT NULL,
+  template_id TEXT REFERENCES templates(id),
+  created_at ${TS()} NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workout_items (
+  id ${ID()},
+  workout_id INTEGER NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+  exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+  position INTEGER NOT NULL DEFAULT 0,
+  sets TEXT,
+  reps TEXT,
+  rest_seconds INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  workout_id INTEGER NOT NULL REFERENCES workouts(id),
+  started_at ${TS()} NOT NULL,
+  finished_at ${TS()}
+);
+
+CREATE TABLE IF NOT EXISTS session_logs (
+  id ${ID()},
+  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+  set_number INTEGER NOT NULL,
+  reps INTEGER,
+  load_kg REAL
+);
+
+CREATE TABLE IF NOT EXISTS assessments (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  weight_kg REAL,
+  height_cm REAL,
+  body_fat REAL,
+  notes TEXT,
+  created_at ${TS()} NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS charges (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  description TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  method TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  due_date TEXT,
+  paid_at ${TS()},
+  created_at ${TS()} NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscription_requests (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  plan TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at ${TS()} NOT NULL,
+  decided_at ${TS()}
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token TEXT PRIMARY KEY,
+  user_type TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  expires_at ${TS()} NOT NULL
+);
+`;
+
+function loadJson(file) {
+  return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8'));
+}
+
+// Semeia exercícios e modelos a partir dos JSONs. Idempotente, por id.
+async function seedCatalog() {
+  const exercises = loadJson('exercises.json');
+  const templates = loadJson('templates.json');
+
+  const insertExercise = isPostgres
+    ? `INSERT INTO exercises (id, name, group_name, type, video_title, channel, youtube_url, video_id, shorts, note, created_by_trainer_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL) ON CONFLICT (id) DO NOTHING`
+    : `INSERT OR IGNORE INTO exercises (id, name, group_name, type, video_title, channel, youtube_url, video_id, shorts, note, created_by_trainer_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL)`;
+
+  for (const ex of exercises) {
+    await run(insertExercise, [
+      ex.id,
+      ex.name,
+      ex.group,
+      ex.type || null,
+      ex.videoTitle || null,
+      ex.channel || null,
+      ex.youtubeUrl || null,
+      ex.videoId || null,
+      Boolean(ex.shorts),
+      ex.note || null,
+    ]);
+  }
+
+  // Mantém a sequência de ids do Postgres acima do maior id semeado.
+  if (isPostgres) {
+    await exec(
+      `SELECT setval(pg_get_serial_sequence('exercises','id'), (SELECT MAX(id) FROM exercises))`
+    );
+  }
+
+  const insertTemplate = isPostgres
+    ? `INSERT INTO templates (id, name, goal, frequency, division, description, data)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING`
+    : `INSERT OR IGNORE INTO templates (id, name, goal, frequency, division, description, data)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`;
+
+  for (const tpl of templates) {
+    await run(insertTemplate, [
+      tpl.id,
+      tpl.name,
+      tpl.goal || null,
+      tpl.frequency || null,
+      tpl.division || null,
+      tpl.description || null,
+      JSON.stringify(tpl),
+    ]);
+  }
+
+  const exCount = await get('SELECT COUNT(*) AS n FROM exercises');
+  const tplCount = await get('SELECT COUNT(*) AS n FROM templates');
+  return { exercises: Number(exCount.n), templates: Number(tplCount.n) };
+}
+
+async function seed() {
+  await exec(DDL);
+  return seedCatalog();
+}
+
+module.exports = { seed, seedCatalog };
