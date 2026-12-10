@@ -141,7 +141,7 @@ const NAV_TRAINER = [
   { hash:'#/resumo', icon:'🏠', label:'Resumo' },
   { hash:'#/alunos', icon:'👥', label:'Alunos' },
   { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
-  { hash:'#/montador', icon:'📋', label:'Montar treino' },
+  { hash:'#/montador', icon:'📋', label:'Montar' },
   { hash:'#/modelos', icon:'✨', label:'Modelos' },
   { hash:'#/financeiro', icon:'💰', label:'Financeiro' },
   { hash:'#/assinatura', icon:'⭐', label:'Assinatura' },
@@ -167,6 +167,7 @@ function renderChrome() {
   const planName = (state.subscription && state.subscription.plan && state.subscription.plan.name) || state.user.planName || state.user.plan || '';
   $('#top-plan').classList.toggle('hidden', !planName);
   $('#top-plan').textContent = planName;
+  $('#top-owner').classList.toggle('hidden', !(state.user && state.user.isOwner));
   const items = navItems();
   $('#side-nav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}">${i.icon} ${i.label}</a>`).join('');
   $('#bottomnav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}"><span class="ico">${i.icon}</span>${i.label}</a>`).join('');
@@ -211,6 +212,11 @@ function renderLogin() {
     <img src="logo.webp" alt="TT Training" class="auth-logo">
     <div class="auth-brand">TT TRAINING</div>
     <p class="auth-tag">A plataforma do personal trainer.<br>Treinos, alunos e cobranças em um só lugar.</p>
+    <div class="hero-feats">
+      <div class="feat-card"><div class="feat-ico">🏋️</div><div class="feat-txt">120 exercícios</div><div class="feat-sub">todos com vídeo</div></div>
+      <div class="feat-card"><div class="feat-ico">✨</div><div class="feat-txt">5 modelos prontos</div><div class="feat-sub">aplicar em 1 toque</div></div>
+      <div class="feat-card"><div class="feat-ico">💰</div><div class="feat-txt">Financeiro</div><div class="feat-sub">cobranças e Pix</div></div>
+    </div>
     <div class="role-toggle">
       <button id="role-trainer" class="${authRole==='trainer'?'active':''}" onclick="setAuthRole('trainer')">Sou Personal</button>
       <button id="role-student" class="${authRole==='student'?'active':''}" onclick="setAuthRole('student')">Sou Aluno</button>
@@ -322,7 +328,14 @@ async function renderResumo() {
   const plan = (state.subscription && state.subscription.plan) || {};
   const trial = ov.trialDaysLeft ?? state.subscription?.trialDaysLeft;
   view().innerHTML = `
-  <div class="page-head"><div><h1>Resumo</h1><p>Olá, ${esc(state.user.name||'personal')} — ${esc(state.user.gym||'')}</p></div></div>
+  <div class="hero-card"><h1>Olá, ${esc((state.user.name||'personal').split(' ')[0])} 👋</h1><p>${esc(state.user.gym||'TT Training')} · ${trial != null && trial > 0 ? `teste grátis com ${trial} dia(s) restante(s)` : 'sua plataforma de treinos'}</p></div>
+  <div class="quick-grid">
+    <button class="quick-card" onclick="openAddStudent()"><span class="q-ico">👥</span><span><span class="q-t">Novo aluno</span><br><span class="q-s">Cadastrar e liberar acesso</span></span></button>
+    <a class="quick-card" href="#/montador"><span class="q-ico">📋</span><span><span class="q-t">Montar treino</span><br><span class="q-s">Do zero, com a biblioteca</span></span></a>
+    <a class="quick-card" href="#/modelos"><span class="q-ico">✨</span><span><span class="q-t">Modelos prontos</span><br><span class="q-s">5 treinos validados</span></span></a>
+    <a class="quick-card" href="#/financeiro"><span class="q-ico">💰</span><span><span class="q-t">Financeiro</span><br><span class="q-s">Cobranças e recebimentos</span></span></a>
+  </div>
+  ${state.user.isOwner ? `<a class="quick-card" href="#/assinaturas" style="margin-bottom:14px;border-color:rgba(245,158,11,.5)"><span class="q-ico">🔑</span><span><span class="q-t">Painel do dono — Assinaturas</span><br><span class="q-s">Liberar planos após confirmar o Pix</span></span></a>` : ''}
   ${trial != null && trial > 0 ? `<div class="card" style="border-color:var(--red)"><b class="red">🎁 Teste grátis: ${trial} dia(s) restante(s)</b><p class="small muted">Aproveite todos os recursos. Depois do teste, escolha um plano em Assinatura.</p></div>` : ''}
   ${(ov.activeStudents ?? 0) === 0 ? `<div class="card" style="border-color:var(--red)">
     <h3>🚀 Comece por aqui</h3>
