@@ -28,6 +28,7 @@ const $ = s => document.querySelector(s);
 const view = () => $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const brl = cents => (Number(cents||0)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const maskPix = k => { const s = String(k||''); return s.length > 4 ? '•••• •••• ' + s.slice(-4) : '••••'; };
 const fmtDate = d => d ? new Date(d).toLocaleDateString('pt-BR') : '—';
 const fmtDateTime = d => d ? new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
 const initials = n => (n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
@@ -1066,8 +1067,9 @@ async function renderAssinatura() {
   ${sub?.status === 'pending' || sub?.pendingRequest ? `<div class="card" style="border-color:#E50914">
     <h3>Pagamento pendente via Pix</h3>
     <p class="small muted">Sua solicitação foi enviada${sub?.pendingRequest ? ` — plano ${esc(sub.pendingRequest.plan === 'essencial' ? 'Essencial' : sub.pendingRequest.plan === 'pro' ? 'Pro' : sub.pendingRequest.plan === 'academia' ? 'Academia' : sub.pendingRequest.plan)} (${brl(sub.pendingRequest.amountCents)})` : ''}. Pague o valor do plano via Pix para liberar:</p>
-    ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(cfg.pixKey)}</b></div>
+    ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
+    <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
     <div class="btn-row"><button class="btn btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(cfg.pixKey)}');toast('Chave Pix copiada!')">Copiar chave Pix</button></div>`
     : `<p class="small muted">A chave Pix ainda não foi configurada pelo dono da plataforma. Aguarde o contato dele.</p>`}
     <p class="small muted">Depois do pagamento, o dono confirma o Pix e libera seu plano.</p>
