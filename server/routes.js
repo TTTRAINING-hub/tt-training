@@ -1109,7 +1109,8 @@ router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) 
     return res.json({
       plan: entitlement.plan,
       planName: entitlement.planName,
-      status: entitlement.status,
+      // Com pedido pendente, o status é 'pending' para a tela mostrar a chave Pix.
+      status: pending ? 'pending' : entitlement.status,
       trialUntil: trainer.trial_until,
       planPaidUntil: trainer.plan_paid_until || null,
       trialDaysLeft: entitlement.trialDaysLeft,
