@@ -27,11 +27,12 @@ h1{font-size:26px} h2{font-size:20px} h3{font-size:16px}
 .top-logo{width:40px;height:40px;object-fit:cover;border-radius:10px}
 .top-title{font-family:var(--font-title);font-size:18px;letter-spacing:1px}
 .top-spacer{flex:1}
-.sidebar{display:none}
+#sidebar{display:none}
 
 /* ---------- nav ---------- */
-.bottomnav{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;background:var(--surface);border-top:1px solid var(--border);padding:6px 2px calc(6px + env(safe-area-inset-bottom))}
-.bottomnav a{flex:1;text-align:center;color:var(--muted);font-size:11px;font-weight:600;padding:6px 2px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.bottomnav{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;background:var(--surface);border-top:1px solid var(--border);padding:6px 2px calc(6px + env(safe-area-inset-bottom));overflow-x:auto;scrollbar-width:none}
+.bottomnav::-webkit-scrollbar{display:none}
+.bottomnav a{flex:1 0 62px;text-align:center;color:var(--muted);font-size:11px;font-weight:600;padding:6px 2px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:2px}
 .bottomnav a .ico{font-size:20px;line-height:1}
 .bottomnav a.active{color:var(--red-hi)}
 
@@ -156,3 +157,22 @@ h1{font-size:26px} h2{font-size:20px} h3{font-size:16px}
   .grid-3{grid-template-columns:repeat(3,1fr)}
   .stat .num{font-size:22px}
 }
+
+/* ---------- profissionalização visual ---------- */
+.top-logo{width:36px;height:36px}
+.badge-owner{background:rgba(245,158,11,.15);color:#FBBF24;border-color:rgba(245,158,11,.5)}
+.btn{background:linear-gradient(135deg,#FF2E3E,#B00710)}
+.btn:hover{background:linear-gradient(135deg,#FF2E3E,#8F0A12)}
+.hero-feats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0 4px}
+.hero-feats .feat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:10px 8px;text-align:center}
+.hero-feats .feat-ico{font-size:22px;line-height:1}
+.hero-feats .feat-txt{font-size:11px;font-weight:700;color:var(--text);margin-top:6px;line-height:1.3}
+.hero-feats .feat-sub{font-size:10px;color:var(--muted);margin-top:2px;line-height:1.3}
+.hero-card{background:linear-gradient(135deg,#1C1C21,#2A0A0C);border:1px solid #3A1518;border-radius:16px;padding:18px;margin-bottom:14px}
+.hero-card h1{font-size:24px}
+.hero-card p{color:var(--muted);font-size:14px;margin-top:4px}
+.quick-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:14px}
+.quick-card{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px;text-align:left;color:var(--text);width:100%}
+.quick-card .q-ico{font-size:24px;line-height:1;flex-shrink:0}
+.quick-card .q-t{font-weight:800;font-size:14px}
+.quick-card .q-s{font-size:12px;color:var(--muted)}
