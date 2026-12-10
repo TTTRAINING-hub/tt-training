@@ -1,0 +1,5 @@
+node_modules/
+.env
+data/tt-training.db
+data/tt-training.db-journal
+*.log
