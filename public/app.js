@@ -1050,9 +1050,9 @@ async function renderAssinatura() {
     <div class="kv"><span>Alunos ativos</span><b>${sub?.activeStudents ?? '—'} / ${sub?.studentLimit ?? sub?.plan?.studentLimit ?? '—'}</b></div>
   </div>
   <h3 style="margin:16px 0 8px">Planos</h3>
-  ${sub?.status === 'pending' ? `<div class="card" style="border-color:#E50914">
+  ${sub?.status === 'pending' || sub?.pendingRequest ? `<div class="card" style="border-color:#E50914">
     <h3>Pagamento pendente via Pix</h3>
-    <p class="small muted">Sua solicitação foi enviada. Pague o valor do plano via Pix para liberar:</p>
+    <p class="small muted">Sua solicitação foi enviada${sub?.pendingRequest ? ` — plano ${esc(sub.pendingRequest.plan === 'essencial' ? 'Essencial' : sub.pendingRequest.plan === 'pro' ? 'Pro' : sub.pendingRequest.plan === 'academia' ? 'Academia' : sub.pendingRequest.plan)} (${brl(sub.pendingRequest.amountCents)})` : ''}. Pague o valor do plano via Pix para liberar:</p>
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(cfg.pixKey)}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <div class="btn-row"><button class="btn btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(cfg.pixKey)}');toast('Chave Pix copiada!')">Copiar chave Pix</button></div>`
