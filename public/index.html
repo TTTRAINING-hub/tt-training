@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0B0B0D">
+<title>TT Training — Plataforma para Personal Trainers</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" class="hidden">
+    <div class="side-brand">
+      <img src="logo.webp" alt="TT Training" class="side-logo">
+      <div>
+        <div class="side-name">TT TRAINING</div>
+        <div class="side-sub" id="side-user">Personal Trainer</div>
+      </div>
+    </div>
+    <nav id="side-nav" class="side-nav"></nav>
+    <button id="side-logout" class="btn btn-ghost btn-block">Sair</button>
+  </aside>
+
+  <div class="main">
+    <header id="topbar" class="topbar hidden">
+      <img src="logo.webp" alt="TT Training" class="top-logo">
+      <span class="top-title">TT TRAINING</span>
+      <span class="top-spacer"></span>
+      <span id="top-plan" class="badge badge-plan hidden"></span>
+      <button id="top-logout" class="btn btn-ghost btn-sm">Sair</button>
+    </header>
+    <main id="view" class="view"></main>
+  </div>
+
+  <nav id="bottomnav" class="bottomnav hidden"></nav>
+</div>
+
+<div id="toast-wrap" class="toast-wrap" aria-live="polite"></div>
+
+<div id="modal-root"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
