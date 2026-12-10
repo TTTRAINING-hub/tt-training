@@ -42,6 +42,37 @@ const ytEmbed = ex => {
   return id ? `https://www.youtube-nocookie.com/embed/${id}` : null;
 };
 
+/* ---------------- PWA: instalar o app na tela inicial ---------------- */
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const btn = document.getElementById('install-app-btn');
+  if (btn) btn.style.display = '';
+});
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+window.installApp = async function() {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+    deferredInstallPrompt = null;
+    if (choice && choice.outcome === 'accepted') { toast('App instalado! Procure o ícone TT Training na tela inicial.'); return; }
+    if (choice && choice.outcome === 'dismissed') return;
+  }
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  openModal(`<h3>📲 Baixar o app TT Training</h3>
+    <p class="muted">O app instala direto do navegador, sem loja e sem custo. Depois de instalar, ele abre em tela cheia com o ícone na tela inicial, como um aplicativo normal.</p>
+    ${isIOS
+      ? `<p style="margin-top:12px"><b>No iPhone (Safari):</b><br>1. Toque em <b>Compartilhar</b> (o quadrado com a seta).<br>2. Toque em <b>Adicionar à Tela de Início</b>.<br>3. Toque em <b>Adicionar</b>.</p>`
+      : `<p style="margin-top:12px"><b>No Android (Chrome):</b><br>1. Toque nos <b>três pontinhos ⋮</b> no canto superior.<br>2. Toque em <b>Instalar app</b> ou <b>Adicionar à tela inicial</b>.<br>3. Confirme em <b>Instalar</b>.</p>`}
+    <p class="small muted" style="margin-top:12px">Se o botão "Instalar app" não aparecer no menu, atualize a página e tente de novo — o navegador só oferece a instalação depois de carregar o app por completo.</p>
+    <div class="btn-row"><button class="btn btn-block" onclick="closeModal()">Entendi</button></div>`);
+};
+
 /* ---------------- API ---------------- */
 async function api(path, opts = {}) {
   const res = await fetch(API + path, {
@@ -209,6 +240,8 @@ function renderLogin() {
       </div>
       <p class="small muted" style="margin-top:14px">Aluno: use o e-mail e a senha temporária enviados pelo seu personal. Na primeira entrada, você precisará trocar a senha.</p>
     </div>
+    <div class="btn-row"><button id="install-app-btn" class="btn btn-outline btn-block" type="button" onclick="installApp()">📲 Baixar o app na tela inicial</button></div>
+    <p class="small muted" style="text-align:center;margin-top:8px">Instala direto do navegador, sem loja. Abre em tela cheia, como aplicativo.</p>
   </div>`;
   $('#register-block').style.display = authRole === 'trainer' ? '' : 'none';
   $('#login-form').addEventListener('submit', onLogin);
