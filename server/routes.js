@@ -1,0 +1,1258 @@
+// routes.js — Rotas da API do TT Training (todas sob /api, JSON).
+//
+// Erros sempre no formato { error, message } com message em pt-BR.
+// Regras de plano são aplicadas aqui, no servidor, nunca se confia no cliente.
+
+const express = require('express');
+const { query, get, run, withTransaction } = require('./db');
+const {
+  requireAuth,
+  requireTrainer,
+  requireOwner,
+  createSession,
+  hashPassword,
+  verifyPassword,
+} = require('./auth');
+const { PLANS, PLAN_LIST, FEES, feeForMethod, getEntitlement } = require('./plans');
+
+const router = express.Router();
+
+// ---------------------------------------------------------------- utilidades
+
+const toBool = (v) => v === true || v === 1 || v === '1' || v === 't';
+const nowIso = () => new Date().toISOString();
+const addDaysIso = (days) => new Date(Date.now() + days * 86400000).toISOString();
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+function bad(res, status, error, message) {
+  return res.status(status).json({ error, message });
+}
+
+function camposObrigatorios(body, fields) {
+  const faltando = fields.filter(
+    (f) => body[f] === undefined || body[f] === null || body[f] === ''
+  );
+  return faltando.length ? `Campos obrigatórios ausentes: ${faltando.join(', ')}` : null;
+}
+
+// Extrai o videoId de uma URL do YouTube (watch, youtu.be, shorts, embed).
+function extractVideoId(url) {
+  if (!url) return null;
+  const m = String(url).match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([A-Za-z0-9_-]{6,})/);
+  return m ? m[1] : null;
+}
+
+function trainerPublic(t) {
+  return {
+    id: t.id,
+    name: t.name,
+    email: t.email,
+    gym: t.gym || null,
+    isOwner: toBool(t.is_owner),
+    plan: t.plan,
+    trialUntil: t.trial_until,
+    planPaidUntil: t.plan_paid_until || null,
+    createdAt: t.created_at,
+  };
+}
+
+function studentPublic(s) {
+  return {
+    id: s.id,
+    trainerId: s.trainer_id,
+    name: s.name,
+    email: s.email,
+    mustChangePassword: toBool(s.must_change_password),
+    active: toBool(s.active),
+    createdAt: s.created_at,
+  };
+}
+
+function exercisePublic(e) {
+  return {
+    id: e.id,
+    name: e.name,
+    group: e.group_name,
+    type: e.type || null,
+    videoTitle: e.video_title || null,
+    channel: e.channel || null,
+    youtubeUrl: e.youtube_url || null,
+    videoId: e.video_id || null,
+    shorts: toBool(e.shorts),
+    note: e.note || null,
+    createdByTrainerId: e.created_by_trainer_id || null,
+  };
+}
+
+function chargePublic(c) {
+  return {
+    id: c.id,
+    trainerId: c.trainer_id,
+    studentId: c.student_id,
+    studentName: c.student_name || null,
+    description: c.description,
+    amountCents: c.amount_cents,
+    method: c.method,
+    feeCents: feeForMethod(c.method, c.amount_cents),
+    status: c.status,
+    dueDate: c.due_date || null,
+    paidAt: c.paid_at || null,
+    createdAt: c.created_at,
+  };
+}
+
+async function countActiveStudents(trainerId) {
+  const row = await get(
+    'SELECT COUNT(*) AS n FROM students WHERE trainer_id = $1 AND active = $2',
+    [trainerId, true]
+  );
+  return Number(row.n);
+}
+
+// O aluno pertence ao personal? Retorna o aluno ou null.
+async function studentOfTrainer(studentId, trainerId) {
+  return get('SELECT * FROM students WHERE id = $1 AND trainer_id = $2', [studentId, trainerId]);
+}
+
+// Garante que o personal pode adicionar/reativar um aluno (limite do plano).
+async function checkStudentLimit(res, trainer) {
+  const active = await countActiveStudents(trainer.id);
+  const entitlement = getEntitlement(trainer, active);
+  if (!entitlement.canAddStudent) {
+    const limite = entitlement.studentLimit;
+    bad(
+      res,
+      403,
+      'LIMIT_REACHED',
+      limite === null
+        ? 'Limite de alunos atingido.'
+        : `Limite de alunos atingido: seu plano permite até ${limite} aluno(s) ativo(s). Faça upgrade do plano para adicionar mais alunos.`
+    );
+    return null;
+  }
+  return entitlement;
+}
+
+// ---------------------------------------------------------------- autenticação
+
+// POST /api/auth/register-trainer
+router.post('/auth/register-trainer', async (req, res, next) => {
+  try {
+    const { name, email, password, gym } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'password']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    if (String(password).length < 6) {
+      return bad(res, 400, 'VALIDATION', 'A senha deve ter pelo menos 6 caracteres.');
+    }
+    const existente = await get('SELECT id FROM trainers WHERE email = $1', [email]);
+    if (existente) {
+      return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um personal com este e-mail.');
+    }
+    const total = await get('SELECT COUNT(*) AS n FROM trainers');
+    const isOwner = Number(total.n) === 0; // o primeiro personal vira o dono (Flavio)
+    const createdAt = nowIso();
+    const trialUntil = addDaysIso(21);
+    const inserted = await run(
+      `INSERT INTO trainers (name, email, password_hash, gym, is_owner, plan, trial_until, plan_paid_until, created_at)
+       VALUES ($1,$2,$3,$4,$5,'free',$6,NULL,$7) RETURNING id`,
+      [name, email, hashPassword(password), gym || null, isOwner, trialUntil, createdAt]
+    );
+    const trainer = await get('SELECT * FROM trainers WHERE id = $1', [inserted.lastID]);
+    const token = await createSession('trainer', trainer.id);
+    return res.status(201).json({ token, user: trainerPublic(trainer) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/login — procura em trainers e depois em students.
+router.post('/auth/login', async (req, res, next) => {
+  try {
+    const { email, password } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['email', 'password']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+
+    const trainer = await get('SELECT * FROM trainers WHERE email = $1', [email]);
+    if (trainer && verifyPassword(password, trainer.password_hash)) {
+      const token = await createSession('trainer', trainer.id);
+      return res.json({ token, user: trainerPublic(trainer) });
+    }
+    const student = await get('SELECT * FROM students WHERE email = $1', [email]);
+    if (student && verifyPassword(password, student.password_hash)) {
+      const token = await createSession('student', student.id);
+      return res.json({
+        token,
+        user: studentPublic(student),
+        mustChangePassword: toBool(student.must_change_password),
+      });
+    }
+    return bad(res, 401, 'INVALID_CREDENTIALS', 'E-mail ou senha incorretos.');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/auth/me — usuário + plano/entitlement (personal) ou vínculo (aluno).
+router.get('/auth/me', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType === 'trainer') {
+      const trainer = req.auth.user;
+      const active = await countActiveStudents(trainer.id);
+      const entitlement = getEntitlement(trainer, active);
+      return res.json({ user: trainerPublic(trainer), entitlement });
+    }
+    const student = req.auth.user;
+    const trainer = await get('SELECT id, name, gym FROM trainers WHERE id = $1', [student.trainer_id]);
+    return res.json({
+      user: studentPublic(student),
+      trainer: trainer ? { id: trainer.id, name: trainer.name, gym: trainer.gym || null } : null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/change-password
+router.post('/auth/change-password', requireAuth, async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['currentPassword', 'newPassword']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    if (String(newPassword).length < 6) {
+      return bad(res, 400, 'VALIDATION', 'A nova senha deve ter pelo menos 6 caracteres.');
+    }
+    const user = req.auth.user;
+    if (!verifyPassword(currentPassword, user.password_hash)) {
+      return bad(res, 401, 'INVALID_PASSWORD', 'A senha atual está incorreta.');
+    }
+    const table = req.auth.userType === 'trainer' ? 'trainers' : 'students';
+    const extra = req.auth.userType === 'student' ? ', must_change_password = $3' : '';
+    const params = [hashPassword(newPassword), user.id];
+    if (req.auth.userType === 'student') params.push(false);
+    await run(`UPDATE ${table} SET password_hash = $1 ${extra} WHERE id = $2`, params);
+    return res.json({ ok: true, message: 'Senha alterada com sucesso.' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- visão geral
+
+// GET /api/trainer/overview
+router.get('/trainer/overview', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const trainer = req.auth.user;
+    const activeStudents = await countActiveStudents(trainer.id);
+    const entitlement = getEntitlement(trainer, activeStudents);
+
+    // Início da semana atual (segunda-feira, 00h) para contar treinos da semana.
+    const now = new Date();
+    const monday = new Date(now);
+    const day = (now.getDay() + 6) % 7; // 0 = segunda
+    monday.setDate(now.getDate() - day);
+    monday.setHours(0, 0, 0, 0);
+
+    const weekRow = await get(
+      `SELECT COUNT(*) AS n FROM sessions s
+       JOIN students st ON st.id = s.student_id
+       WHERE st.trainer_id = $1 AND s.started_at >= $2`,
+      [trainer.id, monday.toISOString()]
+    );
+    const receivedRow = await get(
+      "SELECT COALESCE(SUM(amount_cents),0) AS total FROM charges WHERE trainer_id = $1 AND status = 'paid'",
+      [trainer.id]
+    );
+    const receivableRow = await get(
+      "SELECT COALESCE(SUM(amount_cents),0) AS total FROM charges WHERE trainer_id = $1 AND status = 'pending'",
+      [trainer.id]
+    );
+    const overdueRow = await get(
+      "SELECT COUNT(*) AS n FROM charges WHERE trainer_id = $1 AND status = 'pending' AND due_date IS NOT NULL AND due_date < $2",
+      [trainer.id, todayStr()]
+    );
+
+    return res.json({
+      activeStudents,
+      workoutsThisWeek: Number(weekRow.n),
+      receivedCents: Number(receivedRow.total),
+      receivableCents: Number(receivableRow.total),
+      overdueCharges: Number(overdueRow.n),
+      trialDaysLeft: entitlement.trialDaysLeft,
+      plan: entitlement.plan,
+      planStatus: entitlement.status,
+      studentLimit: entitlement.studentLimit,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- alunos
+
+// POST /api/students — cria aluno com senha temporária (respeita o limite).
+router.post('/students', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { name, email, tempPassword } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'tempPassword']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const trainer = req.auth.user;
+    if (!(await checkStudentLimit(res, trainer))) return; // 403 já respondido
+    const existente = await get('SELECT id FROM students WHERE email = $1', [email]);
+    if (existente) {
+      return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um aluno com este e-mail.');
+    }
+    const inserted = await run(
+      `INSERT INTO students (trainer_id, name, email, password_hash, must_change_password, active, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+      [trainer.id, name, email, hashPassword(tempPassword), true, true, nowIso()]
+    );
+    const student = await get('SELECT * FROM students WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json(studentPublic(student));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/students — só os alunos do personal.
+router.get('/students', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const rows = await query(
+      'SELECT * FROM students WHERE trainer_id = $1 ORDER BY name',
+      [req.auth.userId]
+    );
+    return res.json(rows.map(studentPublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/students/:id — personal dono ou o próprio aluno.
+router.get('/students/:id', requireAuth, async (req, res, next) => {
+  try {
+    const student = await get('SELECT * FROM students WHERE id = $1', [req.params.id]);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const isOwnerTrainer =
+      req.auth.userType === 'trainer' && student.trainer_id === req.auth.userId;
+    const isSelf = req.auth.userType === 'student' && student.id === req.auth.userId;
+    if (!isOwnerTrainer && !isSelf) {
+      return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a este aluno.');
+    }
+    return res.json(studentPublic(student));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/students/:id — personal dono.
+router.put('/students/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const student = await studentOfTrainer(req.params.id, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const { name, email } = req.body || {};
+    if (email && email !== student.email) {
+      const outro = await get('SELECT id FROM students WHERE email = $1', [email]);
+      if (outro) return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um aluno com este e-mail.');
+    }
+    await run('UPDATE students SET name = $1, email = $2 WHERE id = $3', [
+      name || student.name,
+      email || student.email,
+      student.id,
+    ]);
+    const updated = await get('SELECT * FROM students WHERE id = $1', [student.id]);
+    return res.json(studentPublic(updated));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/students/:id/deactivate
+router.post('/students/:id/deactivate', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const student = await studentOfTrainer(req.params.id, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    await run('UPDATE students SET active = $1 WHERE id = $2', [false, student.id]);
+    const updated = await get('SELECT * FROM students WHERE id = $1', [student.id]);
+    return res.json(studentPublic(updated));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/students/:id/reactivate — respeita o limite do plano.
+router.post('/students/:id/reactivate', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const student = await studentOfTrainer(req.params.id, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    if (toBool(student.active)) return res.json(studentPublic(student));
+    if (!(await checkStudentLimit(res, req.auth.user))) return; // 403 já respondido
+    await run('UPDATE students SET active = $1 WHERE id = $2', [true, student.id]);
+    const updated = await get('SELECT * FROM students WHERE id = $1', [student.id]);
+    return res.json(studentPublic(updated));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- exercícios
+
+// Busca os overrides de vídeo de um personal e devolve um mapa por exercise_id.
+async function loadOverrides(trainerId) {
+  const rows = await query('SELECT * FROM exercise_overrides WHERE trainer_id = $1', [trainerId]);
+  const map = {};
+  for (const r of rows) map[r.exercise_id] = r;
+  return map;
+}
+
+function applyOverride(exercise, override) {
+  const out = exercisePublic(exercise);
+  if (override) {
+    out.youtubeUrl = override.youtube_url || out.youtubeUrl;
+    out.videoId = override.video_id || out.videoId;
+    out.videoTitle = override.video_title || out.videoTitle;
+    out.hasCustomVideo = true;
+  }
+  return out;
+}
+
+// GET /api/exercises?group=&q= — catálogo + exercícios próprios do personal,
+// com o override de vídeo do personal aplicado quando existir.
+router.get('/exercises', requireAuth, async (req, res, next) => {
+  try {
+    const { group, q } = req.query;
+    const trainerId =
+      req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
+
+    let sql = 'SELECT * FROM exercises WHERE (created_by_trainer_id IS NULL OR created_by_trainer_id = $1)';
+    const params = [trainerId];
+    let n = 1;
+    if (group) {
+      n += 1;
+      sql += ` AND group_name = $${n}`;
+      params.push(group);
+    }
+    if (q) {
+      n += 1;
+      sql += ` AND (LOWER(name) LIKE $${n} OR LOWER(group_name) LIKE $${n})`;
+      params.push(`%${String(q).toLowerCase()}%`);
+    }
+    sql += ' ORDER BY group_name, name';
+    const rows = await query(sql, params);
+    const overrides = await loadOverrides(trainerId);
+    return res.json(rows.map((e) => applyOverride(e, overrides[e.id])));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/exercises/:id
+router.get('/exercises/:id', requireAuth, async (req, res, next) => {
+  try {
+    const exercise = await get('SELECT * FROM exercises WHERE id = $1', [req.params.id]);
+    if (!exercise) return bad(res, 404, 'NOT_FOUND', 'Exercício não encontrado.');
+    const trainerId =
+      req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
+    const overrides = await loadOverrides(trainerId);
+    return res.json(applyOverride(exercise, overrides[exercise.id]));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/exercises — o personal cria um exercício próprio.
+router.post('/exercises', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { name, group, type, youtubeUrl } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['name', 'group']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const videoId = extractVideoId(youtubeUrl);
+    const inserted = await run(
+      `INSERT INTO exercises (name, group_name, type, video_title, channel, youtube_url, video_id, shorts, note, created_by_trainer_id)
+       VALUES ($1,$2,$3,NULL,NULL,$4,$5,$6,NULL,$7) RETURNING id`,
+      [name, group, type || null, youtubeUrl || null, videoId, false, req.auth.userId]
+    );
+    const created = await get('SELECT * FROM exercises WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json(exercisePublic(created));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/exercises/:id/video — cria/atualiza o override de vídeo do personal
+// para aquele exercício (só vale para ele e para os alunos dele).
+router.put('/exercises/:id/video', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { youtubeUrl, videoTitle } = req.body || {};
+    if (!youtubeUrl) return bad(res, 400, 'VALIDATION', 'Informe a URL do vídeo (youtubeUrl).');
+    const exercise = await get('SELECT * FROM exercises WHERE id = $1', [req.params.id]);
+    if (!exercise) return bad(res, 404, 'NOT_FOUND', 'Exercício não encontrado.');
+    const videoId = extractVideoId(youtubeUrl);
+    if (process.env.DATABASE_URL) {
+      await run(
+        `INSERT INTO exercise_overrides (trainer_id, exercise_id, youtube_url, video_id, video_title)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (trainer_id, exercise_id)
+         DO UPDATE SET youtube_url = EXCLUDED.youtube_url, video_id = EXCLUDED.video_id, video_title = EXCLUDED.video_title`,
+        [req.auth.userId, exercise.id, youtubeUrl, videoId, videoTitle || exercise.video_title]
+      );
+    } else {
+      await run(
+        `INSERT OR REPLACE INTO exercise_overrides (trainer_id, exercise_id, youtube_url, video_id, video_title)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [req.auth.userId, exercise.id, youtubeUrl, videoId, videoTitle || exercise.video_title]
+      );
+    }
+    const overrides = await loadOverrides(req.auth.userId);
+    return res.json(applyOverride(exercise, overrides[exercise.id]));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- modelos
+
+// GET /api/templates — lista os 5 modelos prontos.
+router.get('/templates', requireAuth, async (req, res, next) => {
+  try {
+    const rows = await query('SELECT * FROM templates ORDER BY name');
+    return res.json(rows.map((t) => JSON.parse(t.data)));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/templates/:id/apply {studentId} — cria os treinos do modelo.
+router.post('/templates/:id/apply', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId } = req.body || {};
+    if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const tplRow = await get('SELECT * FROM templates WHERE id = $1', [req.params.id]);
+    if (!tplRow) return bad(res, 404, 'NOT_FOUND', 'Modelo não encontrado.');
+    const tpl = JSON.parse(tplRow.data);
+
+    const workoutIds = await withTransaction(async (tx) => {
+      const ids = [];
+      for (const w of tpl.workouts || []) {
+        const inserted = await tx.run(
+          `INSERT INTO workouts (trainer_id, student_id, name, template_id, created_at)
+           VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+          [req.auth.userId, student.id, w.name, tpl.id, nowIso()]
+        );
+        const workoutId = inserted.lastID;
+        let pos = 0;
+        for (const item of w.items || []) {
+          await tx.run(
+            `INSERT INTO workout_items (workout_id, exercise_id, position, sets, reps, rest_seconds)
+             VALUES ($1,$2,$3,$4,$5,$6)`,
+            [workoutId, item.exerciseId, pos, item.sets || null, item.reps || null, item.restSeconds || null]
+          );
+          pos += 1;
+        }
+        ids.push(workoutId);
+      }
+      return ids;
+    });
+    return res.status(201).json({
+      created: workoutIds.length,
+      templateId: tpl.id,
+      templateName: tpl.name,
+      workoutIds,
+      message: `${workoutIds.length} treino(s) do modelo "${tpl.name}" criado(s) para ${student.name}.`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- treinos
+
+function workoutPublic(w, items) {
+  return {
+    id: w.id,
+    trainerId: w.trainer_id,
+    studentId: w.student_id,
+    name: w.name,
+    templateId: w.template_id || null,
+    createdAt: w.created_at,
+    items: (items || []).map((it) => ({
+      id: it.id,
+      exerciseId: it.exercise_id,
+      exerciseName: it.exercise_name || null,
+      position: it.position,
+      sets: it.sets || null,
+      reps: it.reps || null,
+      restSeconds: it.rest_seconds,
+    })),
+  };
+}
+
+async function loadWorkoutWithItems(workoutId) {
+  const w = await get('SELECT * FROM workouts WHERE id = $1', [workoutId]);
+  if (!w) return null;
+  const items = await query(
+    `SELECT wi.*, e.name AS exercise_name FROM workout_items wi
+     JOIN exercises e ON e.id = wi.exercise_id
+     WHERE wi.workout_id = $1 ORDER BY wi.position`,
+    [workoutId]
+  );
+  return workoutPublic(w, items);
+}
+
+// Verifica acesso ao treino: personal dono ou aluno dono. Retorna o treino ou null.
+async function workoutAccessible(workoutId, auth) {
+  const w = await get('SELECT * FROM workouts WHERE id = $1', [workoutId]);
+  if (!w) return { error: 'NOT_FOUND' };
+  if (auth.userType === 'trainer' && w.trainer_id === auth.userId) return { workout: w };
+  if (auth.userType === 'student' && w.student_id === auth.userId) return { workout: w };
+  return { error: 'FORBIDDEN' };
+}
+
+// POST /api/workouts
+router.post('/workouts', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId, name, items } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['studentId', 'name']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    if (!Array.isArray(items) || items.length === 0) {
+      return bad(res, 400, 'VALIDATION', 'Informe ao menos um exercício (items).');
+    }
+    const workoutId = await withTransaction(async (tx) => {
+      const inserted = await tx.run(
+        `INSERT INTO workouts (trainer_id, student_id, name, template_id, created_at)
+         VALUES ($1,$2,$3,NULL,$4) RETURNING id`,
+        [req.auth.userId, student.id, name, nowIso()]
+      );
+      const id = inserted.lastID;
+      let pos = 0;
+      for (const item of items) {
+        await tx.run(
+          `INSERT INTO workout_items (workout_id, exercise_id, position, sets, reps, rest_seconds)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [id, item.exerciseId, pos, item.sets || null, item.reps || null, item.restSeconds || null]
+        );
+        pos += 1;
+      }
+      return id;
+    });
+    const created = await loadWorkoutWithItems(workoutId);
+    return res.status(201).json(created);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/workouts?studentId=
+router.get('/workouts', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver os seus próprios treinos.');
+      }
+    }
+    const rows = await query(
+      'SELECT * FROM workouts WHERE student_id = $1 ORDER BY created_at DESC',
+      [targetStudentId]
+    );
+    const out = [];
+    for (const w of rows) out.push(await loadWorkoutWithItems(w.id));
+    return res.json(out);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/workouts/:id
+router.get('/workouts/:id', requireAuth, async (req, res, next) => {
+  try {
+    const { workout, error } = await workoutAccessible(req.params.id, req.auth);
+    if (error === 'NOT_FOUND') return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
+    if (error === 'FORBIDDEN') return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a este treino.');
+    return res.json(await loadWorkoutWithItems(workout.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/workouts/:id
+router.put('/workouts/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const workout = await get(
+      'SELECT * FROM workouts WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!workout) return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
+    const { name, items } = req.body || {};
+    await withTransaction(async (tx) => {
+      if (name) await tx.run('UPDATE workouts SET name = $1 WHERE id = $2', [name, workout.id]);
+      if (Array.isArray(items)) {
+        await tx.run('DELETE FROM workout_items WHERE workout_id = $1', [workout.id]);
+        let pos = 0;
+        for (const item of items) {
+          await tx.run(
+            `INSERT INTO workout_items (workout_id, exercise_id, position, sets, reps, rest_seconds)
+             VALUES ($1,$2,$3,$4,$5,$6)`,
+            [workout.id, item.exerciseId, pos, item.sets || null, item.reps || null, item.restSeconds || null]
+          );
+          pos += 1;
+        }
+      }
+    });
+    return res.json(await loadWorkoutWithItems(workout.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/workouts/:id/duplicate
+router.post('/workouts/:id/duplicate', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const workout = await get(
+      'SELECT * FROM workouts WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!workout) return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
+    const items = await query(
+      'SELECT * FROM workout_items WHERE workout_id = $1 ORDER BY position',
+      [workout.id]
+    );
+    const newId = await withTransaction(async (tx) => {
+      const inserted = await tx.run(
+        `INSERT INTO workouts (trainer_id, student_id, name, template_id, created_at)
+         VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        [workout.trainer_id, workout.student_id, `${workout.name} (cópia)`, workout.template_id, nowIso()]
+      );
+      const id = inserted.lastID;
+      for (const item of items) {
+        await tx.run(
+          `INSERT INTO workout_items (workout_id, exercise_id, position, sets, reps, rest_seconds)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [id, item.exercise_id, item.position, item.sets, item.reps, item.rest_seconds]
+        );
+      }
+      return id;
+    });
+    return res.status(201).json(await loadWorkoutWithItems(newId));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/workouts/:id
+router.delete('/workouts/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const workout = await get(
+      'SELECT * FROM workouts WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!workout) return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
+    await run('DELETE FROM workouts WHERE id = $1', [workout.id]);
+    return res.json({ ok: true, message: 'Treino excluído.' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- sessões de treino
+
+// POST /api/sessions — aluno registra um treino concluído, com os logs.
+router.post('/sessions', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra a sessão de treino.');
+    }
+    const { workoutId, logs } = req.body || {};
+    if (!workoutId) return bad(res, 400, 'VALIDATION', 'Informe o treino (workoutId).');
+    const workout = await get(
+      'SELECT * FROM workouts WHERE id = $1 AND student_id = $2',
+      [workoutId, req.auth.userId]
+    );
+    if (!workout) return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
+    const startedAt = nowIso();
+    const sessionId = await withTransaction(async (tx) => {
+      const inserted = await tx.run(
+        `INSERT INTO sessions (student_id, workout_id, started_at, finished_at)
+         VALUES ($1,$2,$3,$4) RETURNING id`,
+        [req.auth.userId, workout.id, startedAt, startedAt]
+      );
+      const id = inserted.lastID;
+      for (const log of Array.isArray(logs) ? logs : []) {
+        await tx.run(
+          `INSERT INTO session_logs (session_id, exercise_id, set_number, reps, load_kg)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [id, log.exerciseId, log.setNumber, log.reps ?? null, log.loadKg ?? null]
+        );
+      }
+      return id;
+    });
+    const session = await get('SELECT * FROM sessions WHERE id = $1', [sessionId]);
+    const sessionLogs = await query('SELECT * FROM session_logs WHERE session_id = $1 ORDER BY id', [sessionId]);
+    return res.status(201).json({
+      id: session.id,
+      studentId: session.student_id,
+      workoutId: session.workout_id,
+      startedAt: session.started_at,
+      finishedAt: session.finished_at,
+      logs: sessionLogs.map((l) => ({
+        id: l.id,
+        exerciseId: l.exercise_id,
+        setNumber: l.set_number,
+        reps: l.reps,
+        loadKg: l.load_kg,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/sessions?studentId=
+router.get('/sessions', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver as suas próprias sessões.');
+      }
+    }
+    const rows = await query(
+      'SELECT * FROM sessions WHERE student_id = $1 ORDER BY started_at DESC',
+      [targetStudentId]
+    );
+    return res.json(
+      rows.map((s) => ({
+        id: s.id,
+        studentId: s.student_id,
+        workoutId: s.workout_id,
+        startedAt: s.started_at,
+        finishedAt: s.finished_at,
+      }))
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/evolution/:studentId — personal dono ou o próprio aluno.
+router.get('/evolution/:studentId', requireAuth, async (req, res, next) => {
+  try {
+    const student = await get('SELECT * FROM students WHERE id = $1', [req.params.studentId]);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const isOwnerTrainer =
+      req.auth.userType === 'trainer' && student.trainer_id === req.auth.userId;
+    const isSelf = req.auth.userType === 'student' && student.id === req.auth.userId;
+    if (!isOwnerTrainer && !isSelf) {
+      return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso à evolução deste aluno.');
+    }
+    const countRow = await get('SELECT COUNT(*) AS n FROM sessions WHERE student_id = $1', [student.id]);
+    const logs = await query(
+      `SELECT sl.exercise_id, sl.load_kg, s.started_at, e.name AS exercise_name
+       FROM session_logs sl
+       JOIN sessions s ON s.id = sl.session_id
+       JOIN exercises e ON e.id = sl.exercise_id
+       WHERE s.student_id = $1 AND sl.load_kg IS NOT NULL
+       ORDER BY sl.load_kg DESC`,
+      [student.id]
+    );
+    const maxByExercise = {};
+    for (const log of logs) {
+      const current = maxByExercise[log.exercise_id];
+      if (!current || Number(log.load_kg) > Number(current.maxLoadKg)) {
+        maxByExercise[log.exercise_id] = {
+          exerciseId: log.exercise_id,
+          name: log.exercise_name,
+          maxLoadKg: Number(log.load_kg),
+          date: log.started_at,
+        };
+      }
+    }
+    const assessments = await query(
+      'SELECT * FROM assessments WHERE student_id = $1 AND weight_kg IS NOT NULL ORDER BY created_at ASC',
+      [student.id]
+    );
+    return res.json({
+      sessions: Number(countRow.n),
+      maxLoadByExercise: Object.values(maxByExercise),
+      weightHistory: assessments.map((a) => ({ date: a.created_at, weightKg: Number(a.weight_kg) })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- avaliações
+
+// POST /api/assessments
+router.post('/assessments', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId, weightKg, heightCm, bodyFat, notes } = req.body || {};
+    if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const inserted = await run(
+      `INSERT INTO assessments (student_id, weight_kg, height_cm, body_fat, notes, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+      [student.id, weightKg ?? null, heightCm ?? null, bodyFat ?? null, notes || null, nowIso()]
+    );
+    const a = await get('SELECT * FROM assessments WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json({
+      id: a.id,
+      studentId: a.student_id,
+      weightKg: a.weight_kg,
+      heightCm: a.height_cm,
+      bodyFat: a.body_fat,
+      notes: a.notes,
+      createdAt: a.created_at,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/assessments?studentId=
+router.get('/assessments', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver as suas próprias avaliações.');
+      }
+    }
+    const rows = await query(
+      'SELECT * FROM assessments WHERE student_id = $1 ORDER BY created_at DESC',
+      [targetStudentId]
+    );
+    return res.json(
+      rows.map((a) => ({
+        id: a.id,
+        studentId: a.student_id,
+        weightKg: a.weight_kg,
+        heightCm: a.height_cm,
+        bodyFat: a.body_fat,
+        notes: a.notes,
+        createdAt: a.created_at,
+      }))
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- financeiro
+
+// GET /api/finance — totais e cobranças do personal.
+router.get('/finance', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const trainerId = req.auth.userId;
+    const receivedRow = await get(
+      "SELECT COALESCE(SUM(amount_cents),0) AS total FROM charges WHERE trainer_id = $1 AND status = 'paid'",
+      [trainerId]
+    );
+    const receivableRow = await get(
+      "SELECT COALESCE(SUM(amount_cents),0) AS total FROM charges WHERE trainer_id = $1 AND status = 'pending'",
+      [trainerId]
+    );
+    const overdueRow = await get(
+      "SELECT COALESCE(SUM(amount_cents),0) AS total, COUNT(*) AS n FROM charges WHERE trainer_id = $1 AND status = 'pending' AND due_date IS NOT NULL AND due_date < $2",
+      [trainerId, todayStr()]
+    );
+    const rows = await query(
+      `SELECT c.*, s.name AS student_name FROM charges c
+       JOIN students s ON s.id = c.student_id
+       WHERE c.trainer_id = $1 ORDER BY c.created_at DESC`,
+      [trainerId]
+    );
+    return res.json({
+      totals: {
+        receivedCents: Number(receivedRow.total),
+        receivableCents: Number(receivableRow.total),
+        overdueCents: Number(overdueRow.total),
+        overdueCount: Number(overdueRow.n),
+      },
+      charges: rows.map(chargePublic),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/charges — cria cobrança (só registro; o pagamento é recebido fora, via Pix).
+router.post('/charges', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId, description, amountCents, method, dueDate } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['studentId', 'description', 'amountCents', 'method']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    let methodNorm = String(method).toLowerCase();
+    if (methodNorm === 'card' || methodNorm === 'credit' || methodNorm === 'cartão') methodNorm = 'cartao';
+    if (!FEES[methodNorm]) {
+      return bad(res, 400, 'VALIDATION', 'Método inválido. Use "pix" ou "cartao".');
+    }
+    if (!Number.isInteger(amountCents) || amountCents <= 0) {
+      return bad(res, 400, 'VALIDATION', 'O valor (amountCents) deve ser um número inteiro maior que zero.');
+    }
+    const inserted = await run(
+      `INSERT INTO charges (trainer_id, student_id, description, amount_cents, method, status, due_date, paid_at, created_at)
+       VALUES ($1,$2,$3,$4,$5,'pending',$6,NULL,$7) RETURNING id`,
+      [req.auth.userId, student.id, description, amountCents, methodNorm, dueDate || null, nowIso()]
+    );
+    const row = await get(
+      `SELECT c.*, s.name AS student_name FROM charges c JOIN students s ON s.id = c.student_id WHERE c.id = $1`,
+      [inserted.lastID]
+    );
+    return res.status(201).json(chargePublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/charges/:id/mark-paid
+router.post('/charges/:id/mark-paid', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const charge = await get(
+      'SELECT * FROM charges WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!charge) return bad(res, 404, 'NOT_FOUND', 'Cobrança não encontrada.');
+    await run("UPDATE charges SET status = 'paid', paid_at = $1 WHERE id = $2", [nowIso(), charge.id]);
+    const row = await get(
+      `SELECT c.*, s.name AS student_name FROM charges c JOIN students s ON s.id = c.student_id WHERE c.id = $1`,
+      [charge.id]
+    );
+    return res.json(chargePublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/charges/:id/mark-pending
+router.post('/charges/:id/mark-pending', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const charge = await get(
+      'SELECT * FROM charges WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!charge) return bad(res, 404, 'NOT_FOUND', 'Cobrança não encontrada.');
+    await run("UPDATE charges SET status = 'pending', paid_at = NULL WHERE id = $1", [charge.id]);
+    const row = await get(
+      `SELECT c.*, s.name AS student_name FROM charges c JOIN students s ON s.id = c.student_id WHERE c.id = $1`,
+      [charge.id]
+    );
+    return res.json(chargePublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- planos
+
+// GET /api/plans — público: planos, preços, limites e taxas por cobrança.
+router.get('/plans', (req, res) => {
+  return res.json({
+    plans: PLAN_LIST.map((p) => ({
+      id: p.id,
+      name: p.name,
+      priceCents: p.priceCents,
+      priceLabel: p.priceLabel,
+      studentLimit: p.studentLimit,
+      description: p.description,
+    })),
+    fees: FEES,
+    trialDays: 21,
+  });
+});
+
+// GET /api/config — público: chave Pix do dono para pagamento da assinatura
+// (configurada pelas variáveis de ambiente OWNER_PIX_KEY / OWNER_PIX_NAME).
+router.get('/config', (req, res) => {
+  return res.json({
+    pixKey: process.env.OWNER_PIX_KEY || null,
+    pixName: process.env.OWNER_PIX_NAME || null,
+  });
+});
+
+// GET /api/subscription — situação da assinatura do personal.
+router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const trainer = req.auth.user;
+    const active = await countActiveStudents(trainer.id);
+    const entitlement = getEntitlement(trainer, active);
+    const pending = await get(
+      "SELECT * FROM subscription_requests WHERE trainer_id = $1 AND status = 'pending' ORDER BY created_at DESC",
+      [trainer.id]
+    );
+    return res.json({
+      plan: entitlement.plan,
+      planName: entitlement.planName,
+      status: entitlement.status,
+      trialUntil: trainer.trial_until,
+      planPaidUntil: trainer.plan_paid_until || null,
+      trialDaysLeft: entitlement.trialDaysLeft,
+      studentLimit: entitlement.studentLimit,
+      activeStudents: active,
+      pendingRequest: pending
+        ? { id: pending.id, plan: pending.plan, amountCents: pending.amount_cents, createdAt: pending.created_at }
+        : null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/subscription/request {plan} — só um pedido pendente por vez.
+router.post('/subscription/request', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { plan } = req.body || {};
+    if (!plan || !PLANS[plan] || plan === 'free') {
+      return bad(res, 400, 'VALIDATION', 'Plano inválido. Use "essencial", "pro" ou "academia".');
+    }
+    const existing = await get(
+      "SELECT id FROM subscription_requests WHERE trainer_id = $1 AND status = 'pending'",
+      [req.auth.userId]
+    );
+    if (existing) {
+      return bad(res, 409, 'PENDING_EXISTS', 'Você já tem um pedido de assinatura pendente aguardando liberação.');
+    }
+    const inserted = await run(
+      `INSERT INTO subscription_requests (trainer_id, plan, amount_cents, status, created_at, decided_at)
+       VALUES ($1,$2,$3,'pending',$4,NULL) RETURNING id`,
+      [req.auth.userId, plan, PLANS[plan].priceCents, nowIso()]
+    );
+    const row = await get('SELECT * FROM subscription_requests WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json({
+      id: row.id,
+      trainerId: row.trainer_id,
+      plan: row.plan,
+      amountCents: row.amount_cents,
+      status: row.status,
+      createdAt: row.created_at,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- dono (owner)
+
+// GET /api/owner/subscriptions — pedidos pendentes e assinaturas ativas.
+router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const pendingRows = await query(
+      `SELECT sr.*, t.name AS trainer_name, t.email AS trainer_email, t.gym AS gym
+       FROM subscription_requests sr JOIN trainers t ON t.id = sr.trainer_id
+       WHERE sr.status = 'pending' ORDER BY sr.created_at ASC`
+    );
+    const activeRows = await query(
+      `SELECT sr.*, t.name AS trainer_name, t.email AS trainer_email, t.gym AS gym,
+              t.plan_paid_until AS plan_paid_until
+       FROM subscription_requests sr JOIN trainers t ON t.id = sr.trainer_id
+       WHERE sr.status = 'approved' ORDER BY sr.decided_at DESC`
+    );
+    const now = new Date();
+    const active = activeRows
+      .filter((r) => r.plan_paid_until && new Date(r.plan_paid_until) > now)
+      .map((r) => ({
+        id: r.id,
+        trainerName: r.trainer_name,
+        trainerEmail: r.trainer_email,
+        gym: r.gym || null,
+        plan: r.plan,
+        amountCents: r.amount_cents,
+        createdAt: r.created_at,
+        decidedAt: r.decided_at,
+        planPaidUntil: r.plan_paid_until,
+      }));
+    return res.json({
+      pending: pendingRows.map((r) => ({
+        id: r.id,
+        trainerName: r.trainer_name,
+        trainerEmail: r.trainer_email,
+        gym: r.gym || null,
+        plan: r.plan,
+        amountCents: r.amount_cents,
+        createdAt: r.created_at,
+      })),
+      active,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/owner/subscriptions/:id/release — aprova: plano + 30 dias pagos.
+router.post('/owner/subscriptions/:id/release', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const request = await get('SELECT * FROM subscription_requests WHERE id = $1', [req.params.id]);
+    if (!request) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
+    if (request.status !== 'pending') {
+      return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
+    }
+    const decidedAt = nowIso();
+    const paidUntil = addDaysIso(30);
+    await withTransaction(async (tx) => {
+      await tx.run(
+        "UPDATE subscription_requests SET status = 'approved', decided_at = $1 WHERE id = $2",
+        [decidedAt, request.id]
+      );
+      await tx.run(
+        'UPDATE trainers SET plan = $1, plan_paid_until = $2 WHERE id = $3',
+        [request.plan, paidUntil, request.trainer_id]
+      );
+    });
+    return res.json({
+      id: request.id,
+      status: 'approved',
+      plan: request.plan,
+      planPaidUntil: paidUntil,
+      decidedAt,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/owner/subscriptions/:id/reject
+router.post('/owner/subscriptions/:id/reject', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const request = await get('SELECT * FROM subscription_requests WHERE id = $1', [req.params.id]);
+    if (!request) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
+    if (request.status !== 'pending') {
+      return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
+    }
+    const decidedAt = nowIso();
+    await run(
+      "UPDATE subscription_requests SET status = 'rejected', decided_at = $1 WHERE id = $2",
+      [decidedAt, request.id]
+    );
+    return res.json({ id: request.id, status: 'rejected', decidedAt });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+module.exports = router;
