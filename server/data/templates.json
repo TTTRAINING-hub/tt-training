@@ -1,0 +1,639 @@
+[
+ {
+  "id": "hipertrofia",
+  "name": "Hipertrofia",
+  "goal": "Ganho de massa muscular",
+  "frequency": "4x por semana — A/B",
+  "division": "A — Peito/Tríceps; B — Costas/Bíceps; A — Pernas; B — Ombros/Abdômen",
+  "description": "5–6 exercícios por treino, 3–4 séries de 8–12 repetições, descanso 60–90 s.",
+  "workouts": [
+   {
+    "name": "A — Peito e Tríceps",
+    "items": [
+     {
+      "exerciseId": 1,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 4,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 2,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 83,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 84,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 90,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     }
+    ]
+   },
+   {
+    "name": "B — Costas e Bíceps",
+    "items": [
+     {
+      "exerciseId": 13,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 15,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 16,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 73,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 78,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 77,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     }
+    ]
+   },
+   {
+    "name": "A — Pernas",
+    "items": [
+     {
+      "exerciseId": 27,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 29,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 30,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 43,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 105,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     }
+    ]
+   },
+   {
+    "name": "B — Ombros e Abdômen",
+    "items": [
+     {
+      "exerciseId": 61,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 63,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 69,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 93,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 45
+     },
+     {
+      "exerciseId": 95,
+      "sets": "3–4",
+      "reps": "30–60 s",
+      "restSeconds": 45
+     },
+     {
+      "exerciseId": 101,
+      "sets": "3–4",
+      "reps": "8–12",
+      "restSeconds": 45
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "emagrecimento",
+  "name": "Emagrecimento",
+  "goal": "Perda de gordura com ritmo acelerado",
+  "frequency": "3x por semana — full body",
+  "division": "Corpo inteiro, alternando ênfase superior/inferior",
+  "description": "6–8 exercícios por treino, 3 séries de 12–15 repetições, descanso 45–60 s.",
+  "workouts": [
+   {
+    "name": "Treino 1 — Full body",
+    "items": [
+     {
+      "exerciseId": 31,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 29,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 9,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 13,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 17,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 49,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 94,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 45
+     },
+     {
+      "exerciseId": 95,
+      "sets": "3",
+      "reps": "30–60 s",
+      "restSeconds": 45
+     }
+    ]
+   },
+   {
+    "name": "Treino 2 — Ênfase superior",
+    "items": [
+     {
+      "exerciseId": 2,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 4,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 61,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 63,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 73,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 45
+     },
+     {
+      "exerciseId": 83,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 45
+     },
+     {
+      "exerciseId": 96,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 45
+     },
+     {
+      "exerciseId": 104,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 45
+     }
+    ]
+   },
+   {
+    "name": "Treino 3 — Ênfase inferior",
+    "items": [
+     {
+      "exerciseId": 32,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 33,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 30,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 41,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 43,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 51,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 52,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 50
+     },
+     {
+      "exerciseId": 105,
+      "sets": "3",
+      "reps": "12–15",
+      "restSeconds": 45
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "iniciante",
+  "name": "Iniciante",
+  "goal": "Primeiros passos na musculação",
+  "frequency": "3x por semana — full body",
+  "division": "Corpo inteiro, mesmos treinos com progressão de carga",
+  "description": "6 exercícios por treino, 2–3 séries de 10–12 repetições, descanso 60–90 s, máquinas e halteres.",
+  "workouts": [
+   {
+    "name": "Treino A",
+    "items": [
+     {
+      "exerciseId": 29,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 30,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 41,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 11,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 13,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 17,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     }
+    ]
+   },
+   {
+    "name": "Treino B",
+    "items": [
+     {
+      "exerciseId": 38,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 37,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 9,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 16,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 75
+     },
+     {
+      "exerciseId": 63,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 93,
+      "sets": "2–3",
+      "reps": "10–12",
+      "restSeconds": 60
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "feminino",
+  "name": "Feminino",
+  "goal": "Ênfase em glúteos e pernas",
+  "frequency": "4x por semana",
+  "division": "A — Pernas/Glúteos; B — Superior + Abdômen (alterna)",
+  "description": "6 exercícios por treino, 3–4 séries de 10–15 repetições, descanso 60 s.",
+  "workouts": [
+   {
+    "name": "A — Pernas e Glúteos",
+    "items": [
+     {
+      "exerciseId": 49,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 32,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 51,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 52,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 44,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 57,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     }
+    ]
+   },
+   {
+    "name": "B — Superior e Abdômen",
+    "items": [
+     {
+      "exerciseId": 2,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 13,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 61,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 74,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 85,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 60
+     },
+     {
+      "exerciseId": 96,
+      "sets": "3–4",
+      "reps": "10–15",
+      "restSeconds": 45
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "terceira-idade",
+  "name": "Terceira idade",
+  "goal": "Mobilidade, equilíbrio e força funcional",
+  "frequency": "3x por semana — full body, baixo impacto",
+  "division": "Corpo inteiro, sem impacto",
+  "description": "6–8 exercícios por treino, 2–3 séries de 10–15 repetições, descanso 90 s.",
+  "workouts": [
+   {
+    "name": "Treino A",
+    "items": [
+     {
+      "exerciseId": 39,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 40,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 29,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 30,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 17,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 63,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 95,
+      "sets": "2–3",
+      "reps": "30–60 s",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 113,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     }
+    ]
+   },
+   {
+    "name": "Treino B",
+    "items": [
+     {
+      "exerciseId": 38,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 42,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 11,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 14,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 69,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 116,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 111,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     },
+     {
+      "exerciseId": 118,
+      "sets": "2–3",
+      "reps": "10–15",
+      "restSeconds": 90
+     }
+    ]
+   }
+  ]
+ }
+]
