@@ -204,7 +204,7 @@ function renderLogin() {
           <input id="reg-gym" required placeholder="Ex.: Diamond Health">
           <label for="reg-password">Senha</label>
           <input id="reg-password" type="password" required minlength="6" autocomplete="new-password" placeholder="Mínimo 6 caracteres">
-          <div class="btn-row"><button class="btn btn-outline btn-block" type="submit">Criar conta de personal — 10 dias grátis</button></div>
+          <div class="btn-row"><button class="btn btn-outline btn-block" type="submit">Criar conta de personal — 21 dias grátis</button></div>
         </form>
       </div>
       <p class="small muted" style="margin-top:14px">Aluno: use o e-mail e a senha temporária enviados pelo seu personal. Na primeira entrada, você precisará trocar a senha.</p>
@@ -242,7 +242,7 @@ async function onRegisterTrainer(e) {
     const data = await apiPost('/auth/register-trainer', body);
     state.token = data.token; localStorage.setItem('tt_token', data.token);
     state.user = data.user;
-    toast('Conta criada! Você tem 10 dias grátis.');
+    toast('Conta criada! Você tem 21 dias grátis.');
     location.hash = '#/resumo';
   } catch(err) { toast(err.message || 'Não foi possível criar a conta.', 'err'); }
   finally { btn.disabled = false; }
@@ -291,6 +291,15 @@ async function renderResumo() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Resumo</h1><p>Olá, ${esc(state.user.name||'personal')} — ${esc(state.user.gym||'')}</p></div></div>
   ${trial != null && trial > 0 ? `<div class="card" style="border-color:var(--red)"><b class="red">🎁 Teste grátis: ${trial} dia(s) restante(s)</b><p class="small muted">Aproveite todos os recursos. Depois do teste, escolha um plano em Assinatura.</p></div>` : ''}
+  ${(ov.activeStudents ?? 0) === 0 ? `<div class="card" style="border-color:var(--red)">
+    <h3>🚀 Comece por aqui</h3>
+    <p class="small muted" style="margin:8px 0 4px">Sua conta está pronta. Em 3 passos você já vende o primeiro treino:</p>
+    <p class="feat"><b>1.</b> Cadastre seu primeiro aluno</p>
+    <p class="feat"><b>2.</b> Aplique um modelo pronto ou monte o treino dele</p>
+    <p class="feat"><b>3.</b> Acompanhe a evolução e cobre pelo Financeiro</p>
+    <div class="btn-row"><button class="btn btn-block" onclick="openAddStudent()">+ Cadastrar primeiro aluno</button></div>
+    <div class="btn-row"><a class="btn btn-ghost" style="flex:1" href="#/modelos">Ver modelos prontos</a><a class="btn btn-ghost" style="flex:1" href="#/biblioteca">Ver 120 exercícios</a></div>
+  </div>` : ''}
   <div class="grid grid-3">
     <div class="card stat"><div class="num">${ov.activeStudents ?? '—'}</div><div class="lbl">Alunos ativos</div></div>
     <div class="card stat"><div class="num">${ov.workoutsThisWeek ?? '—'}</div><div class="lbl">Treinos na semana</div></div>
