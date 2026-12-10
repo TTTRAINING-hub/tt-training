@@ -122,7 +122,7 @@ Settings → Developer settings → Personal access tokens.)
    - **Name**: `tt-training`
    - **Region**: Oregon (ou a mais próxima; tanto faz para o começo)
    - **Branch**: `main`
-   - **Root Directory**: `deploy/server`
+   - **Root Directory**: `server` (o repositório tem `server/` e `public/` na raiz)
    - **Runtime**: Node
    - **Build Command**: `npm install`
    - **Start Command**: `npm start`
