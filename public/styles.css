@@ -176,3 +176,26 @@ h1{font-size:26px} h2{font-size:20px} h3{font-size:16px}
 .quick-card .q-ico{font-size:24px;line-height:1;flex-shrink:0}
 .quick-card .q-t{font-weight:800;font-size:14px}
 .quick-card .q-s{font-size:12px;color:var(--muted)}
+
+/* ---------- chat ---------- */
+.chat-box{display:flex;flex-direction:column;gap:8px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px;max-height:55vh;overflow-y:auto;margin-top:12px}
+.msg{max-width:82%;padding:10px 12px;border-radius:14px;font-size:15px;line-height:1.45;overflow-wrap:anywhere}
+.msg.mine{align-self:flex-end;background:var(--red);color:#fff;border-bottom-right-radius:4px}
+.msg.theirs{align-self:flex-start;background:var(--card);border:1px solid var(--border);border-bottom-left-radius:4px}
+.msg-time{font-size:11px;opacity:.75;margin-top:4px;text-align:right}
+.chat-input-row{display:flex;gap:8px;margin-top:12px;position:sticky;bottom:76px;background:var(--bg);padding:10px 0}
+.chat-input-row input{flex:1;min-width:0}
+.nav-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--red);color:#fff;font-size:11px;font-weight:800;margin-left:4px;vertical-align:middle}
+
+/* ---------- check-in diário ---------- */
+.streak{font-family:var(--font-title);font-size:20px;color:#FFB020;white-space:nowrap}
+.check-row{display:flex;gap:12px;align-items:center}
+.check-toggle{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700;color:var(--text);margin:0}
+.check-toggle input{width:22px;height:22px;accent-color:var(--red);padding:0}
+.mood-row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.mood-chip{padding:8px 12px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:13px;font-weight:700}
+.mood-chip.active{background:var(--red);border-color:var(--red);color:#fff}
+
+/* ---------- assistente ---------- */
+.sugg-row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.sugg-row .chip{cursor:pointer}
