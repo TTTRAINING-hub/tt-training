@@ -155,6 +155,7 @@ const NAV_TRAINER = [
   { hash:'#/montador', icon:'📋', label:'Montar' },
   { hash:'#/modelos', icon:'✨', label:'Modelos' },
   { hash:'#/financeiro', icon:'💰', label:'Financeiro' },
+  { hash:'#/academia', icon:'🏢', label:'Academia' },
   { hash:'#/assinatura', icon:'⭐', label:'Assinatura' },
 ];
 const NAV_STUDENT = [
@@ -213,7 +214,7 @@ async function route() {
     biblioteca: renderBiblioteca, exercicio: renderExercicio, montador: renderMontador,
     modelos: renderModelos, home: renderHomeAluno, execucao: renderExecucao,
     evolucao: renderEvolucao, avaliacoes: renderAvaliacoes, financeiro: renderFinanceiro,
-    assinatura: renderAssinatura, assinaturas: renderAssinaturas,
+    assinatura: renderAssinatura, assinaturas: renderAssinaturas, academia: renderAcademia,
   };
   const fn = pages[page] || renderLogin;
   try { await fn(parts[1]); } catch(e) { handleApiError(e); }
@@ -1152,6 +1153,86 @@ window.ownerSubAction = function(id, action) {
     action === 'release' ? 'Confirme que o Pix foi recebido antes de liberar o plano.' : 'O personal será avisado de que o pedido foi recusado.',
     action === 'release' ? 'Liberar' : 'Recusar', async () => {
       try { await apiPost(`/owner/subscriptions/${id}/${action}`); toast(action === 'release' ? 'Assinatura liberada!' : 'Pedido recusado.'); route(); }
+      catch(e) { handleApiError(e); }
+    });
+};
+
+/* ---------------- ACADEMIA (gestão da academia) ---------------- */
+async function renderAcademia() {
+  if (!isTrainer()) { location.hash = '#/home'; return; }
+  view().innerHTML = `<h1>Academia</h1><p class="muted">Carregando…</p>`;
+  let data = { role: 'none', canManage: false, manager: null, members: [], totals: null };
+  try { data = await apiGet('/gym'); } catch(e) { handleApiError(e); }
+  const members = data.members || [];
+  const totals = data.totals || { personals: 0, activeStudents: 0, receivedCents: 0, receivableCents: 0 };
+
+  if (data.role === 'member' && data.manager) {
+    view().innerHTML = `
+    <div class="page-head"><div><h1>Academia</h1><p>Você faz parte de uma academia.</p></div></div>
+    <div class="card">
+      <b>🏢 ${esc(data.manager.gym || 'Academia')}</b>
+      <div class="kv"><span>Gerente</span><b>${esc(data.manager.name || '')}</b></div>
+      <div class="kv"><span>E-mail do gerente</span><b>${esc(data.manager.email || '')}</b></div>
+      <p class="small muted" style="margin-top:8px">Seus alunos e treinos continuam só seus. O gerente da academia acompanha apenas os totais da equipe.</p>
+    </div>`;
+    return;
+  }
+
+  const linkForm = data.canManage ? `
+    <div class="card" style="border-color:var(--red)">
+      <h3>Vincular personal</h3>
+      <p class="small muted" style="margin:6px 0 10px">Digite o e-mail da conta do personal. Ele precisa já ter criado a conta no TT Training.</p>
+      <div class="btn-row">
+        <input class="search" id="gym-email" type="email" placeholder="E-mail do personal…" style="flex:1">
+        <button class="btn" onclick="gymLink()">Vincular</button>
+      </div>
+    </div>` : '';
+
+  if (data.role === 'manager' || (data.canManage && members.length === 0)) {
+    view().innerHTML = `
+    <div class="page-head"><div><h1>Academia</h1><p>Sua equipe de personais em um só lugar.</p></div></div>
+    <div class="grid grid-3">
+      <div class="card stat"><div class="num">${totals.personals}</div><div class="lbl">Personais na equipe</div></div>
+      <div class="card stat"><div class="num">${totals.activeStudents}</div><div class="lbl">Alunos ativos na equipe</div></div>
+      <div class="card stat"><div class="num ok">${brl(totals.receivedCents)}</div><div class="lbl">Recebido pela equipe</div></div>
+      <div class="card stat"><div class="num">${brl(totals.receivableCents)}</div><div class="lbl">A receber pela equipe</div></div>
+    </div>
+    ${linkForm}
+    <h3 style="margin:16px 0 8px">Personais (${members.length})</h3>
+    ${members.length === 0 ? '<div class="card muted small">Nenhum personal vinculado ainda. Vincule o primeiro pelo e-mail acima.</div>' : ''}
+    ${members.map(m => `<div class="card">
+        <b>${esc(m.name || 'Personal')}</b> <span class="muted small">· ${esc(m.email || '')}${m.gym ? ' · ' + esc(m.gym) : ''}</span>
+        <div class="kv"><span>Alunos ativos</span><b>${m.activeStudents ?? 0}</b></div>
+        <div class="kv"><span>Recebido</span><b>${brl(m.receivedCents || 0)}</b></div>
+        <div class="kv"><span>A receber</span><b>${brl(m.receivableCents || 0)}</b></div>
+        <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="gymUnlink(${m.id}, '${esc(m.name || 'esse personal')}')">Desvincular</button></div>
+      </div>`).join('')}`;
+    return;
+  }
+
+  view().innerHTML = `
+  <div class="page-head"><div><h1>Academia</h1><p>Gestão da academia no plano Academia.</p></div></div>
+  <div class="card">
+    <h3>🏢 O que é a gestão da academia?</h3>
+    <p class="small muted" style="margin:8px 0">Com o plano <b>Academia (R$ 99/mês)</b>, a academia paga uma assinatura só e o gerente vincula os personais da equipe pelo e-mail de cada um. O gerente acompanha quantos alunos cada personal tem e quanto a equipe já recebeu e ainda tem a receber — e cada personal continua com seu próprio login, vendo só os próprios alunos.</p>
+    <p class="small muted">Você ainda não tem o plano Academia ativo. Ative o plano para vincular sua equipe.</p>
+    <div class="btn-row"><a class="btn" href="#/assinatura">Ver plano Academia</a></div>
+  </div>`;
+}
+window.gymLink = async function() {
+  const email = ($('#gym-email') || {}).value || '';
+  if (!email.trim()) { toast('Digite o e-mail do personal.', 'err'); return; }
+  try {
+    const m = await apiPost('/gym/link', { email: email.trim() });
+    toast(`${m.name || 'Personal'} vinculado à sua academia!`);
+    route();
+  } catch(e) { handleApiError(e); }
+};
+window.gymUnlink = function(id, name) {
+  confirmModal('Desvincular personal',
+    `${name} deixará de fazer parte da sua academia. Os alunos e treinos dele continuam com ele.`,
+    'Desvincular', async () => {
+      try { await apiPost('/gym/unlink', { trainerId: id }); toast('Personal desvinculado.'); route(); }
       catch(e) { handleApiError(e); }
     });
 };
