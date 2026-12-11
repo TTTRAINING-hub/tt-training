@@ -176,6 +176,41 @@ CREATE TABLE IF NOT EXISTS checkins (
   UNIQUE (student_id, checkin_date)
 );
 CREATE INDEX IF NOT EXISTS idx_checkins_student_date ON checkins (student_id, checkin_date);
+
+-- Dieta: planos alimentares do personal (data = JSON {meals:[{name, items:[{food, grams}]}]}).
+CREATE TABLE IF NOT EXISTS diet_plans (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  name TEXT NOT NULL,
+  goal TEXT NOT NULL DEFAULT 'personalizado',
+  target_kcal INTEGER,
+  data TEXT NOT NULL,
+  created_at ${TS()} NOT NULL
+);
+
+-- Atribuição do plano ao aluno: um plano ativo por aluno (upsert por student_id).
+CREATE TABLE IF NOT EXISTS diet_assignments (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  plan_id INTEGER NOT NULL REFERENCES diet_plans(id),
+  created_at ${TS()} NOT NULL,
+  UNIQUE (student_id)
+);
+
+-- Check-in de refeição: um registro por aluno/dia/refeição (upsert).
+-- status: 'feita' | 'nao_feita' | 'substituida'.
+CREATE TABLE IF NOT EXISTS diet_checkins (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  plan_id INTEGER NOT NULL REFERENCES diet_plans(id),
+  checkin_date TEXT NOT NULL,
+  meal_index INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  created_at ${TS()} NOT NULL,
+  UNIQUE (student_id, checkin_date, meal_index)
+);
+CREATE INDEX IF NOT EXISTS idx_diet_checkins_student_date ON diet_checkins (student_id, checkin_date);
 `;
 
 function loadJson(file) {
