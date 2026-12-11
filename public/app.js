@@ -53,7 +53,17 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js').then((reg) => {
+      // Checa atualização toda vez que o app abre e recarrega quando
+      // uma versão nova assume, para ninguém ficar preso na versão velha.
+      reg.update().catch(() => {});
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloading) return;
+        reloading = true;
+        window.location.reload();
+      });
+    }).catch(() => {});
   });
 }
 window.installApp = async function() {
