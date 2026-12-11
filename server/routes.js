@@ -15,6 +15,7 @@ const {
 } = require('./auth');
 const { PLANS, PLAN_LIST, FEES, feeForMethod, getEntitlement } = require('./plans');
 const assistant = require('./assistant');
+const aiWorkout = require('./ai_workout');
 
 const router = express.Router();
 
@@ -1192,6 +1193,32 @@ router.post('/assistant/ask', requireAuth, async (req, res, next) => {
     }
     const result = await assistant.answer(String(question), query);
     return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- IA que monta o treino
+// POST /api/ai/workout — gera os treinos (sem salvar) para um aluno do
+// personal. O personal revisa na tela e aplica com POST /api/workouts.
+router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId, goal, level, daysPerWeek, sessionMinutes, equipment, restrictions, focus } = req.body || {};
+    if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const input = { goal, level, daysPerWeek, sessionMinutes, equipment, restrictions, focus };
+    const erro = aiWorkout.validateInput(input);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const exercises = await query(
+      `SELECT id, name, group_name, type, video_title, channel, youtube_url, video_id
+       FROM exercises
+       WHERE (created_by_trainer_id IS NULL OR created_by_trainer_id = $1)
+       ORDER BY id`,
+      [req.auth.userId]
+    );
+    const result = aiWorkout.generate(input, exercises);
+    return res.json({ ...result, studentId: student.id, studentName: student.name });
   } catch (err) {
     return next(err);
   }
