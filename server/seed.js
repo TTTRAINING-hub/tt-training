@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS trainers (
   plan TEXT NOT NULL DEFAULT 'free',
   trial_until ${TS()} NOT NULL,
   plan_paid_until ${TS()},
+  gym_manager_id INTEGER REFERENCES trainers(id),
   created_at ${TS()} NOT NULL
 );
 
@@ -212,6 +213,11 @@ async function seedCatalog() {
 
 async function seed() {
   await exec(DDL);
+  // Migração idempotente para bancos já criados: vínculo do personal com a
+  // academia que o gerencia (plano Academia). Ignora se a coluna já existe.
+  try {
+    await exec('ALTER TABLE trainers ADD COLUMN gym_manager_id INTEGER REFERENCES trainers(id)');
+  } catch (_) { /* coluna já existe */ }
   return seedCatalog();
 }
 
