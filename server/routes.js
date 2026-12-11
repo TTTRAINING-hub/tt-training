@@ -16,6 +16,7 @@ const {
 const { PLANS, PLAN_LIST, FEES, feeForMethod, getEntitlement } = require('./plans');
 const assistant = require('./assistant');
 const aiWorkout = require('./ai_workout');
+const diet = require('./diet');
 
 const router = express.Router();
 
@@ -1219,6 +1220,300 @@ router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) =
     );
     const result = aiWorkout.generate(input, exercises);
     return res.json({ ...result, studentId: student.id, studentName: student.name });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- dieta
+// Plano alimentar do personal para o aluno, com check-in por refeição e
+// aderência semanal. Base de alimentos local, sem custo. O personal só vê
+// os próprios alunos e planos; o aluno só vê o próprio plano.
+
+function dietCheckinPublic(c) {
+  return {
+    id: c.id,
+    studentId: c.student_id,
+    planId: c.plan_id,
+    date: c.checkin_date,
+    mealIndex: c.meal_index,
+    status: c.status,
+    createdAt: c.created_at,
+  };
+}
+
+// GET /api/foods — base de alimentos (personal e aluno).
+router.get('/foods', requireAuth, async (req, res, next) => {
+  try {
+    return res.json({ note: diet.FOODS_NOTE, foods: diet.foodsPublic() });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/diet/plans — modelos prontos + planos do personal.
+router.get('/diet/plans', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const rows = await query(
+      'SELECT * FROM diet_plans WHERE trainer_id = $1 ORDER BY created_at DESC',
+      [req.auth.userId]
+    );
+    const plans = [];
+    for (const r of rows) {
+      const assigned = await query(
+        'SELECT student_id FROM diet_assignments WHERE plan_id = $1',
+        [r.id]
+      );
+      plans.push(
+        diet.enrichPlan(diet.planPublic(r, assigned.map((a) => a.student_id)))
+      );
+    }
+    return res.json({ templates: diet.templatesPublic(), plans });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/diet/plans — cria um plano (do zero ou a partir de um modelo).
+router.post('/diet/plans', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { plan, error } = diet.validatePlanInput(req.body || {});
+    if (error) return bad(res, 400, 'VALIDATION', error);
+    const inserted = await run(
+      `INSERT INTO diet_plans (trainer_id, name, goal, target_kcal, data, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+      [req.auth.userId, plan.name, plan.goal, plan.targetKcal, JSON.stringify({ meals: plan.meals }), nowIso()]
+    );
+    const row = await get('SELECT * FROM diet_plans WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json(diet.enrichPlan(diet.planPublic(row, [])));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/diet/plans/:id — edita um plano do personal (refeições, alimentos, quantidades).
+router.put('/diet/plans/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const row = await get(
+      'SELECT * FROM diet_plans WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!row) return bad(res, 404, 'NOT_FOUND', 'Plano não encontrado.');
+    const { plan, error } = diet.validatePlanInput(req.body || {});
+    if (error) return bad(res, 400, 'VALIDATION', error);
+    await run(
+      'UPDATE diet_plans SET name = $1, goal = $2, target_kcal = $3, data = $4 WHERE id = $5',
+      [plan.name, plan.goal, plan.targetKcal, JSON.stringify({ meals: plan.meals }), row.id]
+    );
+    const updated = await get('SELECT * FROM diet_plans WHERE id = $1', [row.id]);
+    const assigned = await query(
+      'SELECT student_id FROM diet_assignments WHERE plan_id = $1',
+      [row.id]
+    );
+    return res.json(
+      diet.enrichPlan(diet.planPublic(updated, assigned.map((a) => a.student_id)))
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/diet/plans/:id — exclui um plano do personal (e suas atribuições e check-ins).
+router.delete('/diet/plans/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const row = await get(
+      'SELECT * FROM diet_plans WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!row) return bad(res, 404, 'NOT_FOUND', 'Plano não encontrado.');
+    await withTransaction(async (tx) => {
+      await tx.run('DELETE FROM diet_checkins WHERE plan_id = $1', [row.id]);
+      await tx.run('DELETE FROM diet_assignments WHERE plan_id = $1', [row.id]);
+      await tx.run('DELETE FROM diet_plans WHERE id = $1', [row.id]);
+    });
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/diet/assign {planId, studentId} — atribui um plano a um aluno
+// (substitui o plano anterior do aluno, se houver).
+router.post('/diet/assign', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { planId, studentId } = req.body || {};
+    if (!planId || !studentId) {
+      return bad(res, 400, 'VALIDATION', 'Informe o plano (planId) e o aluno (studentId).');
+    }
+    const plan = await get(
+      'SELECT * FROM diet_plans WHERE id = $1 AND trainer_id = $2',
+      [planId, req.auth.userId]
+    );
+    if (!plan) return bad(res, 404, 'NOT_FOUND', 'Plano não encontrado.');
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    await run(
+      `INSERT INTO diet_assignments (trainer_id, student_id, plan_id, created_at)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (student_id)
+       DO UPDATE SET plan_id = EXCLUDED.plan_id, trainer_id = EXCLUDED.trainer_id,
+                     created_at = EXCLUDED.created_at`,
+      [req.auth.userId, student.id, plan.id, nowIso()]
+    );
+    return res.status(201).json({ ok: true, studentId: student.id, planId: plan.id });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/diet/me — aluno: plano atribuído + check-ins de hoje.
+router.get('/diet/me', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno vê o próprio plano alimentar.');
+    }
+    const asg = await get(
+      'SELECT * FROM diet_assignments WHERE student_id = $1',
+      [req.auth.userId]
+    );
+    if (!asg) return res.json({ plan: null, today: [], date: todayStr() });
+    const plan = await get('SELECT * FROM diet_plans WHERE id = $1', [asg.plan_id]);
+    if (!plan) return res.json({ plan: null, today: [], date: todayStr() });
+    const rows = await query(
+      'SELECT * FROM diet_checkins WHERE student_id = $1 AND checkin_date = $2 ORDER BY meal_index ASC',
+      [req.auth.userId, todayStr()]
+    );
+    return res.json({
+      plan: diet.enrichPlan(diet.planPublic(plan)),
+      today: rows.map(dietCheckinPublic),
+      date: todayStr(),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/diet/checkin {mealIndex, status, date?} — aluno marca uma refeição.
+// status: 'feita' | 'nao_feita' | 'substituida'. Reenvio atualiza o registro.
+router.post('/diet/checkin', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra o check-in das refeições.');
+    }
+    const { mealIndex, status, date } = req.body || {};
+    const d = date ? String(date).slice(0, 10) : todayStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      return bad(res, 400, 'VALIDATION', 'Data inválida (use AAAA-MM-DD).');
+    }
+    if (d > todayStr()) {
+      return bad(res, 400, 'VALIDATION', 'Não é possível registrar check-in de data futura.');
+    }
+    if (!diet.MEAL_STATUSES.includes(status)) {
+      return bad(res, 400, 'VALIDATION', 'Status inválido. Use feita, nao_feita ou substituida.');
+    }
+    const mi = Number(mealIndex);
+    if (!Number.isInteger(mi) || mi < 0) {
+      return bad(res, 400, 'VALIDATION', 'Informe a refeição (mealIndex).');
+    }
+    const asg = await get(
+      'SELECT * FROM diet_assignments WHERE student_id = $1',
+      [req.auth.userId]
+    );
+    if (!asg) {
+      return bad(res, 404, 'NOT_FOUND', 'Você ainda não tem um plano alimentar atribuído.');
+    }
+    const plan = await get('SELECT * FROM diet_plans WHERE id = $1', [asg.plan_id]);
+    if (!plan) return bad(res, 404, 'NOT_FOUND', 'Plano alimentar não encontrado.');
+    let data = { meals: [] };
+    try {
+      data = JSON.parse(plan.data || '{"meals":[]}');
+    } catch (_) {
+      data = { meals: [] };
+    }
+    if (mi >= (data.meals || []).length) {
+      return bad(res, 400, 'VALIDATION', 'Refeição inválida para o seu plano.');
+    }
+    await run(
+      `INSERT INTO diet_checkins (student_id, plan_id, checkin_date, meal_index, status, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (student_id, checkin_date, meal_index)
+       DO UPDATE SET status = EXCLUDED.status, plan_id = EXCLUDED.plan_id,
+                     created_at = EXCLUDED.created_at`,
+      [req.auth.userId, plan.id, d, mi, status, nowIso()]
+    );
+    const row = await get(
+      'SELECT * FROM diet_checkins WHERE student_id = $1 AND checkin_date = $2 AND meal_index = $3',
+      [req.auth.userId, d, mi]
+    );
+    return res.status(201).json(dietCheckinPublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/diet/adherence?studentId=&days=7 — personal dono ou o próprio aluno.
+// Devolve o plano atribuído, a aderência por dia e o resumo do período.
+router.get('/diet/adherence', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId, days } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver a sua própria aderência.');
+      }
+    }
+    const limit = Math.min(Math.max(parseInt(days, 10) || 7, 1), 90);
+    const asg = await get(
+      'SELECT * FROM diet_assignments WHERE student_id = $1',
+      [targetStudentId]
+    );
+    const plan = asg ? await get('SELECT * FROM diet_plans WHERE id = $1', [asg.plan_id]) : null;
+    let mealCount = 0;
+    if (plan) {
+      try {
+        mealCount = (JSON.parse(plan.data || '{"meals":[]}').meals || []).length;
+      } catch (_) {
+        mealCount = 0;
+      }
+    }
+    const dates = [];
+    for (let i = 0; i < limit; i++) {
+      dates.push(new Date(Date.now() - i * 86400000).toISOString().slice(0, 10));
+    }
+    const rows = await query(
+      `SELECT * FROM diet_checkins WHERE student_id = $1 AND checkin_date >= $2
+       ORDER BY checkin_date DESC, meal_index ASC`,
+      [targetStudentId, dates[dates.length - 1]]
+    );
+    const byDate = {};
+    for (const r of rows) {
+      (byDate[r.checkin_date] = byDate[r.checkin_date] || []).push(dietCheckinPublic(r));
+    }
+    const daysOut = dates.map((dt) => {
+      const list = byDate[dt] || [];
+      const done = list.filter((c) => c.status === 'feita').length;
+      return { date: dt, meals: mealCount, checked: list.length, done, checkins: list };
+    });
+    const totalSlots = daysOut.reduce((a, d) => a + (d.meals || 0), 0);
+    const totalDone = daysOut.reduce((a, d) => a + d.done, 0);
+    return res.json({
+      studentId: targetStudentId,
+      plan: plan ? diet.enrichPlan(diet.planPublic(plan)) : null,
+      days: daysOut,
+      summary: {
+        days: limit,
+        mealsPerDay: mealCount,
+        totalMeals: totalSlots,
+        doneMeals: totalDone,
+        adherencePct: totalSlots ? Math.round((totalDone / totalSlots) * 100) : null,
+      },
+    });
   } catch (err) {
     return next(err);
   }
