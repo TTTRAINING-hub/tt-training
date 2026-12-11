@@ -199,3 +199,102 @@ h1{font-size:26px} h2{font-size:20px} h3{font-size:16px}
 /* ---------- assistente ---------- */
 .sugg-row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
 .sugg-row .chip{cursor:pointer}
+
+/* ================= design system v2 — tokens e estados ================= */
+:root{
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px; --s8:32px;
+  --fs-xs:12px; --fs-sm:13px; --fs-md:15px; --fs-lg:18px; --fs-xl:24px;
+  --r-sm:8px; --r-md:12px; --r-lg:16px; --r-xl:20px;
+  --shadow-sm:0 2px 8px rgba(0,0,0,.35);
+  --shadow-md:0 8px 24px rgba(0,0,0,.45);
+  --shadow-lg:0 16px 40px rgba(0,0,0,.55);
+  --t-fast:.12s ease; --t-med:.2s ease;
+  --ring:0 0 0 3px rgba(229,9,20,.35);
+  --surface-2:#1A1A1F; --surface-3:#222228;
+  --gold:#FFB020; --info:#38BDF8;
+}
+button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+a{-webkit-tap-highlight-color:transparent}
+::selection{background:rgba(229,9,20,.5)}
+.btn{transition:background var(--t-fast),transform var(--t-fast),box-shadow var(--t-fast),opacity var(--t-fast)}
+.btn:active{transform:scale(.97)}
+.btn:focus-visible,.icon-btn:focus-visible,.chip:focus-visible,.tab:focus-visible,.bottomnav a:focus-visible,.side-nav a:focus-visible{outline:none;box-shadow:var(--ring)}
+.btn.loading{opacity:.65;pointer-events:none}
+.btn.loading::after{content:'';width:14px;height:14px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:tt-spin .7s linear infinite}
+@keyframes tt-spin{to{transform:rotate(360deg)}}
+input:focus-visible,select:focus-visible,textarea:focus-visible{box-shadow:var(--ring)}
+input.input-error,select.input-error,textarea.input-error{border-color:var(--red);box-shadow:0 0 0 3px rgba(229,9,20,.25)}
+.card{transition:border-color var(--t-med),box-shadow var(--t-med)}
+.card.clickable:hover{border-color:rgba(229,9,20,.6);box-shadow:var(--shadow-sm)}
+.list-item{transition:background var(--t-fast)}
+.list-item:active{background:var(--surface)}
+.list-item:focus-visible{outline:none;box-shadow:var(--ring)}
+.section-title{font-size:15px;margin:20px 0 10px}
+.section-sub{font-size:13px;color:var(--muted);margin:-6px 0 10px}
+
+/* esqueletos de carregamento */
+.skel{position:relative;overflow:hidden;background:var(--surface);border-radius:var(--r-md);min-height:20px}
+.skel::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.06),transparent);animation:tt-shimmer 1.4s infinite}
+@keyframes tt-shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+
+/* busca e filtros fixos no topo da tela (biblioteca e montador) */
+.sticky-tools{position:sticky;top:61px;z-index:30;background:rgba(11,11,13,.94);backdrop-filter:blur(8px);margin:0 -16px;padding:10px 16px 12px;border-bottom:1px solid var(--border)}
+.sticky-tools .search{margin:0}
+.sticky-tools .chips{margin:10px 0 0}
+.sticky-tools .chip{padding:7px 12px}
+
+/* hero do treino do dia (home do aluno) */
+.hero-workout{background:linear-gradient(135deg,#FF2E3E 0%,#B00710 55%,#5C0409 100%);border:1px solid rgba(255,255,255,.14);border-radius:var(--r-lg);padding:20px;margin-bottom:14px;box-shadow:var(--shadow-md)}
+.hero-eyebrow{font-size:11px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:rgba(255,255,255,.85)}
+.hero-workout h2{font-size:24px;color:#fff;margin:4px 0 2px;text-transform:none;letter-spacing:0}
+.hero-workout .hero-sub{color:rgba(255,255,255,.85);font-size:14px}
+.hero-meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.hero-meta .pill{background:rgba(0,0,0,.28);color:#fff;font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px}
+.btn-white{background:#fff;color:#111;border:none}
+.btn-white:hover{background:#f0f0f0}
+.btn-white:active{transform:scale(.97)}
+
+/* lista de atenção (resumo do personal) */
+.attention-item{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--border);cursor:pointer}
+.attention-item:last-child{border-bottom:none}
+.attention-ico{width:38px;height:38px;border-radius:10px;background:rgba(245,158,11,.14);display:flex;align-items:center;justify-content:center;font-size:19px;flex-shrink:0}
+.attention-item.red .attention-ico{background:rgba(229,9,20,.14)}
+.attention-item .grow{flex:1;min-width:0}
+.attention-item .t{font-weight:700;font-size:14px}
+.attention-item .s{font-size:12px;color:var(--muted)}
+
+/* cartões de estatística */
+.stat-card{transition:border-color var(--t-med),transform var(--t-med)}
+.stat-card:hover{border-color:rgba(229,9,20,.5)}
+
+/* montador: arrastar para reordenar + ferramentas fixas */
+.drag-handle{cursor:grab;touch-action:none;color:var(--muted);font-size:18px;line-height:1;padding:6px 2px;flex-shrink:0;user-select:none}
+.builder-item.dragging{opacity:.35}
+.builder-item.drag-over{box-shadow:inset 0 2px 0 var(--red)}
+.builder-item{border-radius:var(--r-sm)}
+.builder-item.added-flash{animation:tt-flash .6s ease}
+@keyframes tt-flash{0%{background:rgba(229,9,20,.22)}100%{background:transparent}}
+.builder-count{font-size:13px;color:var(--muted);font-weight:700}
+
+/* banner de preço transparente (assinatura) */
+.transparency{background:linear-gradient(135deg,#12291A,#0B0B0D);border:1px solid rgba(34,197,94,.4)}
+.transparency h3{color:var(--ok)}
+
+/* aviso de sincronização pendente (offline) */
+.offline-note{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);color:var(--warn);border-radius:var(--r-md);padding:10px 14px;font-size:13px;font-weight:600;margin-bottom:14px}
+
+/* toast informativo */
+.toast.info{border-left-color:var(--info)}
+
+/* estados vazios mais claros */
+.empty p{max-width:360px;margin-left:auto;margin-right:auto}
+
+/* cartões clicáveis da home e do resumo */
+.quick-card{transition:border-color var(--t-med),transform var(--t-med)}
+.quick-card:active{transform:scale(.98)}
+.quick-card:hover{border-color:rgba(229,9,20,.5)}
+
+@media (min-width:900px){
+  .sticky-tools{top:0;margin:0 -28px;padding:12px 28px}
+  .hero-workout{padding:24px 28px}
+}
