@@ -215,6 +215,7 @@ const NAV_TRAINER = [
   { hash:'#/montador', icon:'📋', label:'Montar' },
   { hash:'#/ia', icon:'⚡', label:'IA' },
   { hash:'#/modelos', icon:'✨', label:'Modelos' },
+  { hash:'#/dieta', icon:'🍽️', label:'Dieta' },
   { hash:'#/financeiro', icon:'💰', label:'Financeiro' },
   { hash:'#/academia', icon:'🏢', label:'Academia' },
   { hash:'#/assinatura', icon:'⭐', label:'Assinatura' },
@@ -223,6 +224,7 @@ const NAV_STUDENT = [
   { hash:'#/home', icon:'🏠', label:'Início' },
   { hash:'#/chat', icon:'💬', label:'Chat' },
   { hash:'#/assistente', icon:'🤖', label:'Assistente' },
+  { hash:'#/dieta', icon:'🍽️', label:'Dieta' },
   { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
   { hash:'#/evolucao', icon:'📈', label:'Evolução' },
   { hash:'#/avaliacoes', icon:'📝', label:'Avaliações' },
@@ -295,7 +297,7 @@ async function route() {
     modelos: renderModelos, home: renderHomeAluno, execucao: renderExecucao,
     evolucao: renderEvolucao, avaliacoes: renderAvaliacoes, financeiro: renderFinanceiro,
     assinatura: renderAssinatura, assinaturas: renderAssinaturas, academia: renderAcademia,
-    chat: renderChat, assistente: renderAssistente, ia: renderAI,
+    chat: renderChat, assistente: renderAssistente, ia: renderAI, dieta: renderDieta,
   };
   const fn = pages[page] || renderLogin;
   try { await fn(parts[1]); } catch(e) { handleApiError(e); }
@@ -444,6 +446,7 @@ async function renderResumo() {
     <a class="quick-card" href="#/montador"><span class="q-ico">📋</span><span><span class="q-t">Montar treino</span><br><span class="q-s">Do zero, com a biblioteca</span></span></a>
     <a class="quick-card" href="#/ia"><span class="q-ico">⚡</span><span><span class="q-t">Montar com IA</span><br><span class="q-s">Treino gerado em segundos</span></span></a>
     <a class="quick-card" href="#/modelos"><span class="q-ico">✨</span><span><span class="q-t">Modelos prontos</span><br><span class="q-s">5 treinos validados</span></span></a>
+    <a class="quick-card" href="#/dieta"><span class="q-ico">🍽️</span><span><span class="q-t">Dieta</span><br><span class="q-s">Planos alimentares e aderência</span></span></a>
     <a class="quick-card" href="#/financeiro"><span class="q-ico">💰</span><span><span class="q-t">Financeiro</span><br><span class="q-s">Cobranças e recebimentos</span></span></a>
   </div>
   ${state.user.isOwner ? `<a class="quick-card" href="#/assinaturas" style="margin-bottom:14px;border-color:rgba(245,158,11,.5)"><span class="q-ico">🔑</span><span><span class="q-t">Painel do dono — Assinaturas</span><br><span class="q-s">Liberar planos após confirmar o Pix</span></span></a>` : ''}
@@ -546,7 +549,7 @@ async function renderAluno(id) {
   if (!isTrainer()) { location.hash = '#/home'; return; }
   if (!id) { location.hash = '#/alunos'; return; }
   view().innerHTML = `<h1>Aluno</h1><p class="muted">Carregando…</p>`;
-  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null;
+  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null, dietAdh = null;
   try {
     s = await apiGet('/students/' + id);
     [workouts, assessments] = await Promise.all([
@@ -555,6 +558,7 @@ async function renderAluno(id) {
     ]);
     try { evo = await apiGet('/evolution/' + id); } catch(_) {}
     try { ckData = await apiGet('/checkins?studentId=' + id); } catch(_) {}
+    try { dietAdh = await apiGet('/diet/adherence?studentId=' + id + '&days=7'); } catch(_) {}
     try { const fin = await apiGet('/finance'); charges = (fin.charges||[]).filter(c => String(c.studentId) === String(id)); } catch(_) {}
   } catch(e) { handleApiError(e); return; }
   const last = assessments[assessments.length-1];
@@ -599,6 +603,15 @@ async function renderAluno(id) {
     ${charges.length === 0 ? '<p class="muted small">Nenhuma cobrança para este aluno.</p>'
       : charges.map(c => `<div class="kv"><span>${esc(c.description)} · ${fmtDate(c.dueDate)}</span><b>${brl(c.amountCents)} ${chargeBadge(c)}</b></div>`).join('')}
     <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/financeiro">Nova cobrança</a></div>
+  </div>
+  <h3 style="margin:16px 0 8px">Dieta</h3>
+  <div class="card">
+    ${dietAdh && dietAdh.plan
+      ? `<div class="kv"><span>Plano alimentar</span><b>${esc(dietAdh.plan.name)}</b></div>
+      <div class="kv"><span>Aderência (7 dias)</span><b>${dietAdh.summary.adherencePct != null ? dietAdh.summary.adherencePct + '% · ' + dietAdh.summary.doneMeals + ' de ' + dietAdh.summary.totalMeals + ' refeições' : 'Sem registros ainda'}</b></div>
+      ${(dietAdh.days||[]).slice(0,7).map(d => `<div class="kv"><span>${fmtDate(d.date)}</span><b>${d.checked === 0 ? '— sem registro' : d.done + ' de ' + d.meals + ' refeições feitas'}</b></div>`).join('')}`
+      : '<p class="muted small">Nenhum plano alimentar atribuído a este aluno.</p>'}
+    <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/dieta">🍽️ Ver planos e atribuir</a></div>
   </div>`;
 }
 window.toggleStudent = function(id, reactivate) {
@@ -1190,6 +1203,291 @@ window.applyAI = async function() {
     toast('Não foi possível aplicar os treinos.', 'err');
     renderAIPreview();
   }
+};
+
+/* ---------------- DIETA ---------------- */
+// Plano alimentar do personal para o aluno, com check-in por refeição.
+const DIET_GOALS = [
+  { id:'emagrecimento', label:'Emagrecimento' },
+  { id:'hipertrofia', label:'Hipertrofia' },
+  { id:'manutencao', label:'Manutenção' },
+  { id:'personalizado', label:'Personalizado' },
+];
+const DIET_STATUS = [
+  { id:'feita', label:'✅ Feita', cls:'done' },
+  { id:'nao_feita', label:'❌ Não feita', cls:'missed' },
+  { id:'substituida', label:'🔄 Substituída', cls:'swapped' },
+];
+const DIET_NOTE = '⚠️ Este plano alimentar é uma sugestão do seu personal e não substitui o acompanhamento de um nutricionista. Os valores de calorias e macros são aproximados.';
+let dietFoods = [];
+let dietPlansCache = null;   // {templates, plans} do personal
+let dietEditor = null;       // plano em edição {id, name, goal, targetKcal, meals:[{name, items:[{food, grams}]}]}
+
+async function loadDietFoods() {
+  if (!dietFoods.length) {
+    const data = await apiGet('/foods');
+    dietFoods = data.foods || [];
+  }
+}
+function dietFoodByName(name) {
+  const norm = s => String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim();
+  const n = norm(name);
+  return dietFoods.find(f => norm(f.name) === n);
+}
+function dietItemMacros(foodName, grams) {
+  const f = dietFoodByName(foodName);
+  if (!f) return null;
+  const k = Number(grams||0)/100;
+  const r1 = v => Math.round(v*10)/10;
+  return { kcal:r1(f.kcal*k), protein:r1(f.protein*k), carbs:r1(f.carbs*k), fat:r1(f.fat*k) };
+}
+function dietSumMacros(list) {
+  const t = { kcal:0, protein:0, carbs:0, fat:0 };
+  for (const m of list) { if (!m) continue; t.kcal+=m.kcal||0; t.protein+=m.protein||0; t.carbs+=m.carbs||0; t.fat+=m.fat||0; }
+  const r1 = v => Math.round(v*10)/10;
+  return { kcal:r1(t.kcal), protein:r1(t.protein), carbs:r1(t.carbs), fat:r1(t.fat) };
+}
+function dietPlanTotals(plan) {
+  const meals = (plan.meals||[]).map(m => dietSumMacros((m.items||[]).map(it => dietItemMacros(it.food, it.grams))));
+  return dietSumMacros(meals);
+}
+function dietMacroGrid(t, targetKcal) {
+  return `<div class="macro-grid">
+    <div class="macro"><div class="num">${Math.round(t.kcal)}</div><div class="lbl">kcal${targetKcal ? ' / ' + targetKcal : ''}</div></div>
+    <div class="macro"><div class="num">${t.protein}g</div><div class="lbl">Proteína</div></div>
+    <div class="macro"><div class="num">${t.carbs}g</div><div class="lbl">Carbo</div></div>
+    <div class="macro"><div class="num">${t.fat}g</div><div class="lbl">Gordura</div></div>
+  </div>`;
+}
+
+async function renderDieta() {
+  if (isTrainer()) return renderDietaTrainer();
+  return renderDietaAluno();
+}
+
+async function renderDietaTrainer() {
+  if (dietEditor) return renderDietaEditor();
+  view().innerHTML = `<h1>🍽️ Dieta</h1><p class="muted">Carregando…</p>`;
+  try {
+    await loadDietFoods();
+    await loadStudents();
+    dietPlansCache = await apiGet('/diet/plans');
+  } catch(e) { handleApiError(e); return; }
+  const { templates, plans } = dietPlansCache;
+  const studentById = Object.fromEntries(state.students.map(s => [String(s.id), s]));
+  view().innerHTML = `
+  <div class="page-head"><div><h1>🍽️ Dieta</h1><p>Planos alimentares para seus alunos, com check-in por refeição e aderência.</p></div></div>
+  <div class="diet-note">${DIET_NOTE}</div>
+  <h3 class="section-title">Modelos prontos</h3>
+  <p class="section-sub">Toque em "Usar modelo" para copiar o modelo e ajustar para um aluno.</p>
+  ${templates.map(t => `<div class="card">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div><h3>${esc(t.name)}</h3><p class="small muted">${esc(t.description||'')}</p></div>
+        <span class="badge badge-red">${Math.round(t.totals.kcal)} kcal</span>
+      </div>
+      ${dietMacroGrid(t.totals, t.targetKcal)}
+      <p class="small muted">${t.meals.length} refeições · ${t.meals.map(m=>esc(m.name)).join(' · ')}</p>
+      <div class="btn-row"><button class="btn btn-sm" onclick="dietUseTemplate('${t.id}')">Usar modelo</button></div>
+    </div>`).join('')}
+  <h3 class="section-title">Meus planos</h3>
+  <div class="btn-row" style="margin-top:0;margin-bottom:12px"><button class="btn" onclick="dietNewPlan()">+ Novo plano do zero</button></div>
+  ${plans.length === 0 ? '<p class="muted small">Você ainda não criou nenhum plano. Use um modelo pronto ou crie um do zero.</p>'
+    : plans.map(p => `<div class="card">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div><h3>${esc(p.name)}</h3><p class="small muted">${esc((DIET_GOALS.find(g=>g.id===p.goal)||{}).label||p.goal)} · ${p.meals.length} refeições</p></div>
+        <span class="badge badge-red">${Math.round(p.totals.kcal)} kcal</span>
+      </div>
+      ${dietMacroGrid(p.totals, p.targetKcal)}
+      <p class="small muted">${(p.assignedStudentIds||[]).length ? 'Atribuído a: ' + (p.assignedStudentIds||[]).map(id => esc((studentById[String(id)]||{}).name || 'Aluno')).join(', ') : 'Ainda não atribuído a nenhum aluno.'}</p>
+      <div class="btn-row">
+        <button class="btn btn-sm" onclick="dietEditPlan(${p.id})">Editar</button>
+        <button class="btn btn-ghost btn-sm" onclick="dietOpenAssign(${p.id})">Atribuir a aluno</button>
+        <button class="btn btn-ghost btn-sm" onclick="dietDelete(${p.id})">Excluir</button>
+      </div>
+    </div>`).join('')}`;
+}
+
+function dietMealTotalsText(m) {
+  const t = dietSumMacros((m.items||[]).map(it => dietItemMacros(it.food, it.grams)));
+  return `${Math.round(t.kcal)} kcal · P ${t.protein}g · C ${t.carbs}g · G ${t.fat}g`;
+}
+function dietTotalsCard(ed, totals) {
+  const target = ed.targetKcal || Math.round(totals.kcal);
+  return `<div class="card" style="border-color:var(--red)"><h3>Totais do dia</h3>${dietMacroGrid(totals, target)}
+    <p class="small muted">Meta: ${target} kcal · ${totals.kcal ? Math.round(totals.kcal/target*100) + '% da meta' : ''}</p></div>`;
+}
+function dietRefreshTotals() {
+  const ed = dietEditor;
+  if (!ed) return;
+  const totals = dietPlanTotals(ed);
+  const box = $('#diet-totals');
+  if (box) box.innerHTML = dietTotalsCard(ed, totals);
+  ed.meals.forEach((m, mi) => {
+    const el = document.getElementById('diet-meal-totals-' + mi);
+    if (el) el.textContent = dietMealTotalsText(m);
+  });
+}
+window.dietField = function(el) {
+  const d = el.dataset;
+  if (d.f === 'name') dietEditor.name = el.value;
+  else if (d.f === 'target') dietEditor.targetKcal = Number(el.value) || 0;
+  else if (d.f === 'mealName') dietEditor.meals[+d.m].name = el.value;
+  else if (d.f === 'food') dietEditor.meals[+d.m].items[+d.i].food = el.value;
+  else if (d.f === 'grams') dietEditor.meals[+d.m].items[+d.i].grams = Number(el.value) || 0;
+  dietRefreshTotals();
+};
+window.dietSetGoal = function(g) { dietEditor.goal = g; renderDietaEditor(); };
+window.dietAddMeal = function() { dietEditor.meals.push({ name:'Refeição ' + (dietEditor.meals.length+1), items:[{ food:'', grams:100 }] }); renderDietaEditor(); };
+window.dietRemoveMeal = function(mi) {
+  if (dietEditor.meals.length <= 1) { toast('O plano precisa de ao menos uma refeição.', 'err'); return; }
+  dietEditor.meals.splice(mi, 1); renderDietaEditor();
+};
+window.dietAddItem = function(mi) { dietEditor.meals[mi].items.push({ food:'', grams:100 }); renderDietaEditor(); };
+window.dietRemoveItem = function(mi, ii) {
+  if (dietEditor.meals[mi].items.length <= 1) { toast('A refeição precisa de ao menos um alimento.', 'err'); return; }
+  dietEditor.meals[mi].items.splice(ii, 1); renderDietaEditor();
+};
+window.dietUseTemplate = function(tplId) {
+  const tpl = (dietPlansCache.templates||[]).find(t => t.id === tplId);
+  if (!tpl) return;
+  dietEditor = {
+    id: null, name: tpl.name, goal: tpl.goal, targetKcal: tpl.targetKcal,
+    meals: JSON.parse(JSON.stringify(tpl.meals)).map(m => ({ name: m.name, items: m.items.map(it => ({ food: it.food, grams: it.grams })) })),
+  };
+  renderDietaEditor();
+};
+window.dietEditPlan = function(planId) {
+  const p = (dietPlansCache.plans||[]).find(x => String(x.id) === String(planId));
+  if (!p) return;
+  dietEditor = {
+    id: p.id, name: p.name, goal: p.goal, targetKcal: p.targetKcal,
+    meals: JSON.parse(JSON.stringify(p.meals)).map(m => ({ name: m.name, items: m.items.map(it => ({ food: it.food, grams: it.grams })) })),
+  };
+  renderDietaEditor();
+};
+window.dietNewPlan = function() {
+  dietEditor = { id: null, name: '', goal: 'personalizado', targetKcal: 0,
+    meals: [{ name: 'Café da manhã', items: [{ food: '', grams: 100 }] }] };
+  renderDietaEditor();
+};
+window.dietSave = async function() {
+  const body = { name: dietEditor.name, goal: dietEditor.goal, targetKcal: dietEditor.targetKcal || undefined, meals: dietEditor.meals };
+  try {
+    if (dietEditor.id) await apiPut('/diet/plans/' + dietEditor.id, body);
+    else await apiPost('/diet/plans', body);
+    dietPlansCache = null; dietEditor = null;
+    toast('Plano alimentar salvo!');
+    renderDietaTrainer();
+  } catch(e) { handleApiError(e); }
+};
+window.dietOpenAssign = async function(planId) {
+  try { await loadStudents(); } catch(e) { handleApiError(e); return; }
+  const actives = state.students.filter(s => s.active !== false);
+  if (!actives.length) { toast('Cadastre um aluno primeiro.', 'err'); return; }
+  openModal(`<h3>Atribuir plano</h3><p class="small muted">Escolha o aluno que vai receber este plano alimentar. Se ele já tiver um plano, será substituído.</p>
+    <label for="diet-assign-student">Aluno</label>
+    <select id="diet-assign-student">${actives.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
+    <div class="btn-row"><button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Cancelar</button>
+    <button class="btn" style="flex:1" onclick="dietDoAssign(${planId})">Atribuir plano</button></div>`);
+};
+window.dietDoAssign = async function(planId) {
+  const studentId = ($('#diet-assign-student')||{}).value;
+  if (!studentId) { toast('Selecione o aluno.', 'err'); return; }
+  try {
+    await apiPost('/diet/assign', { planId, studentId });
+    closeModal(); toast('Plano atribuído ao aluno!');
+    dietPlansCache = null; renderDietaTrainer();
+  } catch(e) { handleApiError(e); }
+};
+window.dietDelete = function(planId) {
+  const p = (dietPlansCache.plans||[]).find(x => String(x.id) === String(planId));
+  const name = p ? p.name : 'este plano';
+  confirmModal('Excluir plano', `Excluir o plano "${name}"? Alunos com esse plano ficarão sem plano alimentar.`, 'Excluir', async () => {
+    try { await apiDel('/diet/plans/' + planId); dietPlansCache = null; toast('Plano excluído.'); renderDietaTrainer(); }
+    catch(e) { handleApiError(e); }
+  });
+};
+
+function renderDietaEditor() {
+  const ed = dietEditor;
+  const totals = dietPlanTotals(ed);
+  view().innerHTML = `
+  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="dietEditor=null;renderDietaTrainer()">‹ Voltar para planos</button></div>
+  <div class="page-head" style="margin-top:12px"><div><h1>${ed.id ? 'Editar plano' : 'Novo plano alimentar'}</h1><p>Monte as refeições com alimentos da base. Os macros são calculados na hora.</p></div></div>
+  <div class="card">
+    <label for="diet-name">Nome do plano</label>
+    <input id="diet-name" type="text" placeholder="Ex.: Emagrecimento — Ana" value="${esc(ed.name)}" data-f="name" oninput="dietField(this)">
+    <label>Objetivo</label>
+    <div class="chips">${DIET_GOALS.map(g=>`<button class="chip ${ed.goal===g.id?'active':''}" onclick="dietSetGoal('${g.id}')">${g.label}</button>`).join('')}</div>
+    <label for="diet-target">Meta diária (kcal)</label>
+    <input id="diet-target" type="number" min="800" max="6000" step="50" placeholder="Ex.: 2000 (vazio = total do plano)" value="${ed.targetKcal || ''}" data-f="target" oninput="dietField(this)">
+  </div>
+  <div id="diet-totals">${dietTotalsCard(ed, totals)}</div>
+  <datalist id="diet-foods-list">${dietFoods.map(f=>`<option value="${esc(f.name)}">`).join('')}</datalist>
+  ${ed.meals.map((m, mi) => `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <input type="text" value="${esc(m.name)}" data-f="mealName" data-m="${mi}" oninput="dietField(this)" style="font-weight:700" aria-label="Nome da refeição">
+        <button class="icon-btn" title="Remover refeição" onclick="dietRemoveMeal(${mi})">✕</button>
+      </div>
+      <div id="diet-meal-totals-${mi}" class="small muted" style="margin-top:6px">${dietMealTotalsText(m)}</div>
+      ${(m.items||[]).map((it, ii) => `
+        <div class="food-row">
+          <input type="text" list="diet-foods-list" placeholder="Buscar alimento…" value="${esc(it.food)}" data-f="food" data-m="${mi}" data-i="${ii}" oninput="dietField(this)" aria-label="Alimento">
+          <input type="number" min="1" max="2000" step="1" value="${it.grams}" data-f="grams" data-m="${mi}" data-i="${ii}" oninput="dietField(this)" aria-label="Gramas"> g
+          <button class="icon-btn" title="Remover alimento" onclick="dietRemoveItem(${mi},${ii})">✕</button>
+        </div>`).join('')}
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="dietAddItem(${mi})">+ Adicionar alimento</button></div>
+    </div>`).join('')}
+  <div class="btn-row"><button class="btn btn-ghost" onclick="dietAddMeal()">+ Adicionar refeição</button></div>
+  <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
+    <button class="btn" style="flex:1" onclick="dietSave()">${ed.id ? 'Salvar alterações' : 'Criar plano'}</button>
+    <button class="btn btn-ghost" onclick="dietEditor=null;renderDietaTrainer()">Cancelar</button>
+  </div>`;
+}
+
+async function renderDietaAluno() {
+  view().innerHTML = `<h1>🍽️ Dieta</h1><p class="muted">Carregando…</p>`;
+  let data = null;
+  try { data = await apiGet('/diet/me'); } catch(e) { handleApiError(e); return; }
+  const plan = data.plan;
+  if (!plan) {
+    view().innerHTML = `
+    <div class="page-head"><div><h1>🍽️ Dieta</h1><p>Seu plano alimentar, montado pelo seu personal.</p></div></div>
+    <div class="empty"><div class="big">🍽️</div><h3>Nenhum plano alimentar ainda</h3><p>Seu personal ainda não montou um plano alimentar para você. Fale com ele!</p>
+    <div class="btn-row" style="justify-content:center"><a class="btn" href="#/chat">💬 Falar com o personal</a></div></div>
+    <div class="diet-note">${DIET_NOTE}</div>`;
+    return;
+  }
+  const byMeal = {};
+  (data.today||[]).forEach(c => { byMeal[c.mealIndex] = c.status; });
+  const goalLabel = (DIET_GOALS.find(g=>g.id===plan.goal)||{}).label || '';
+  view().innerHTML = `
+  <div class="page-head"><div><h1>🍽️ ${esc(plan.name)}</h1><p>${esc(goalLabel)} · Plano alimentar de hoje · ${plan.meals.length} refeições</p></div></div>
+  <div class="card" style="border-color:var(--red)"><h3>Totais do dia</h3>${dietMacroGrid(plan.totals, plan.targetKcal)}</div>
+  ${plan.meals.map((m, mi) => {
+    const st = byMeal[mi];
+    return `<div class="card">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div><h3>${esc(m.name)}</h3><p class="small muted">${Math.round(m.totals.kcal)} kcal · P ${m.totals.protein}g · C ${m.totals.carbs}g · G ${m.totals.fat}g</p></div>
+        ${st ? `<span class="badge ${st === 'feita' ? 'badge-ok' : st === 'substituida' ? 'badge-warn' : ''}">${st === 'feita' ? '✅ Feita' : st === 'substituida' ? '🔄 Substituída' : '❌ Não feita'}</span>` : ''}
+      </div>
+      ${m.items.map(it => `<div class="kv"><span>${esc(it.food)}</span><b>${it.grams} g · ${it.macros ? Math.round(it.macros.kcal) + ' kcal' : '—'}</b></div>`).join('')}
+      <div class="meal-status">
+        ${DIET_STATUS.map(s => `<button class="chip ${st === s.id ? s.cls : ''}" onclick="dietCheckin(${mi},'${s.id}')">${s.label}</button>`).join('')}
+      </div>
+    </div>`;
+  }).join('')}
+  <div class="diet-note">${DIET_NOTE}</div>
+  <div class="btn-row"><a class="btn btn-ghost" href="#/chat">💬 Perguntar ao personal</a></div>`;
+}
+window.dietCheckin = async function(mealIndex, status) {
+  try {
+    await apiPost('/diet/checkin', { mealIndex, status });
+    const labels = { feita: 'Refeição marcada como feita! ✅', nao_feita: 'Refeição marcada como não feita.', substituida: 'Refeição marcada como substituída. 🔄' };
+    toast(labels[status] || 'Check-in registrado!');
+    renderDietaAluno();
+  } catch(e) { handleApiError(e); }
 };
 
 /* ---------------- HOME DO ALUNO ---------------- */
