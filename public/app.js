@@ -114,6 +114,8 @@ function handleApiError(e, fallback='Não foi possível concluir. Tente novament
 }
 
 function logout(silent) {
+  stopChatPoll();
+  assistantMsgs = [];
   state.token = null; state.user = null; state.exercises = []; state.students = [];
   localStorage.removeItem('tt_token');
   renderChrome();
@@ -151,6 +153,8 @@ function showLimitModal(msg) {
 const NAV_TRAINER = [
   { hash:'#/resumo', icon:'🏠', label:'Resumo' },
   { hash:'#/alunos', icon:'👥', label:'Alunos' },
+  { hash:'#/chat', icon:'💬', label:'Chat' },
+  { hash:'#/assistente', icon:'🤖', label:'Assistente' },
   { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
   { hash:'#/montador', icon:'📋', label:'Montar' },
   { hash:'#/modelos', icon:'✨', label:'Modelos' },
@@ -160,6 +164,8 @@ const NAV_TRAINER = [
 ];
 const NAV_STUDENT = [
   { hash:'#/home', icon:'🏠', label:'Início' },
+  { hash:'#/chat', icon:'💬', label:'Chat' },
+  { hash:'#/assistente', icon:'🤖', label:'Assistente' },
   { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
   { hash:'#/evolucao', icon:'📈', label:'Evolução' },
   { hash:'#/avaliacoes', icon:'📝', label:'Avaliações' },
@@ -181,9 +187,24 @@ function renderChrome() {
   $('#top-plan').textContent = planName;
   $('#top-owner').classList.toggle('hidden', !(state.user && state.user.isOwner));
   const items = navItems();
-  $('#side-nav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}">${i.icon} ${i.label}</a>`).join('');
-  $('#bottomnav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}"><span class="ico">${i.icon}</span>${i.label}</a>`).join('');
+  const chatBadge = '<span class="nav-badge" data-chat-badge style="display:none"></span>';
+  $('#side-nav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}">${i.icon} ${i.label}${i.hash === '#/chat' ? chatBadge : ''}</a>`).join('');
+  $('#bottomnav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}"><span class="ico">${i.icon}</span>${i.label}${i.hash === '#/chat' ? chatBadge : ''}</a>`).join('');
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === '#/' + state.route.split('/')[1]));
+  refreshChatBadge();
+}
+
+/* Selo de mensagens não lidas no item Chat do menu. */
+async function refreshChatBadge() {
+  if (!state.user) return;
+  try {
+    const u = await apiGet('/chat/unread');
+    const n = u.total || 0;
+    document.querySelectorAll('[data-chat-badge]').forEach(el => {
+      el.style.display = n > 0 ? '' : 'none';
+      el.textContent = n > 99 ? '99+' : String(n);
+    });
+  } catch(_) { /* sem selo se a leitura falhar */ }
 }
 $('#top-logout').addEventListener('click', () => logout());
 $('#side-logout').addEventListener('click', () => logout());
@@ -191,6 +212,7 @@ $('#side-logout').addEventListener('click', () => logout());
 /* ---------------- roteador ---------------- */
 window.addEventListener('hashchange', route);
 async function route() {
+  stopChatPoll();
   const hash = location.hash || '#/login';
   const [pathOnly, queryString] = hash.replace(/^#\//, '').split('?');
   const parts = pathOnly.split('/');
@@ -215,6 +237,7 @@ async function route() {
     modelos: renderModelos, home: renderHomeAluno, execucao: renderExecucao,
     evolucao: renderEvolucao, avaliacoes: renderAvaliacoes, financeiro: renderFinanceiro,
     assinatura: renderAssinatura, assinaturas: renderAssinaturas, academia: renderAcademia,
+    chat: renderChat, assistente: renderAssistente,
   };
   const fn = pages[page] || renderLogin;
   try { await fn(parts[1]); } catch(e) { handleApiError(e); }
@@ -446,7 +469,7 @@ async function renderAluno(id) {
   if (!isTrainer()) { location.hash = '#/home'; return; }
   if (!id) { location.hash = '#/alunos'; return; }
   view().innerHTML = `<h1>Aluno</h1><p class="muted">Carregando…</p>`;
-  let s, workouts = [], evo = null, assessments = [], charges = [];
+  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null;
   try {
     s = await apiGet('/students/' + id);
     [workouts, assessments] = await Promise.all([
@@ -454,6 +477,7 @@ async function renderAluno(id) {
       apiGet('/assessments?studentId=' + id).catch(()=>[]),
     ]);
     try { evo = await apiGet('/evolution/' + id); } catch(_) {}
+    try { ckData = await apiGet('/checkins?studentId=' + id); } catch(_) {}
     try { const fin = await apiGet('/finance'); charges = (fin.charges||[]).filter(c => String(c.studentId) === String(id)); } catch(_) {}
   } catch(e) { handleApiError(e); return; }
   const last = assessments[assessments.length-1];
@@ -467,6 +491,7 @@ async function renderAluno(id) {
     </div>
     <div class="btn-row">
       <a class="btn btn-sm" href="#/montador?studentId=${s.id}">+ Novo treino</a>
+      <a class="btn btn-sm" href="#/chat/${s.id}">💬 Conversar</a>
       <a class="btn btn-ghost btn-sm" href="#/evolucao?studentId=${s.id}">Evolução</a>
       <a class="btn btn-ghost btn-sm" href="#/avaliacoes?studentId=${s.id}">Avaliações</a>
       ${s.active === false
@@ -484,6 +509,13 @@ async function renderAluno(id) {
       ? Object.entries(evo.maxLoadByExercise).slice(0,6).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(String(v))} kg</b></div>`).join('')
       : '<p class="muted small">Sem registros de carga ainda.</p>'}
     ${last ? `<div class="kv"><span>Último peso</span><b>${esc(String(last.weightKg))} kg · ${fmtDate(last.createdAt)}</b></div>` : ''}
+  </div>
+  <h3 style="margin:16px 0 8px">Check-in diário</h3>
+  <div class="card">
+    ${ckData
+      ? `<div class="kv"><span>Sequência atual</span><b>🔥 ${ckData.streak} dia(s) seguidos</b></div>
+      ${(ckData.checkins||[]).slice(0,7).map(c => `<div class="kv"><span>${fmtDate(c.date)}${c.mood ? ' · ' + esc(c.mood) : ''}</span><b>${c.workoutDone ? '✅ Treinou' : '— sem treino'}${c.waterGlasses != null ? ' · 💧 ' + c.waterGlasses + ' copos' : ''}${c.sleepHours != null ? ' · 😴 ' + c.sleepHours + 'h' : ''}</b></div>`).join('') || '<p class="muted small">Sem check-ins ainda.</p>'}`
+      : '<p class="muted small">Sem check-ins ainda.</p>'}
   </div>
   <h3 style="margin:16px 0 8px">Cobranças</h3>
   <div class="card">
@@ -773,6 +805,8 @@ async function renderHomeAluno() {
     sessions = await apiGet('/sessions?studentId=' + sid).catch(()=>[]);
     try { evo = await apiGet('/evolution/' + sid); } catch(_) {}
   } catch(e) { handleApiError(e); }
+  let ck = null;
+  try { ck = await apiGet('/checkins?studentId=' + sid); } catch(_) {}
   const today = workouts[0];
   const records = evo && evo.maxLoadByExercise ? Object.entries(evo.maxLoadByExercise) : [];
   view().innerHTML = `
@@ -786,6 +820,7 @@ async function renderHomeAluno() {
   ${workouts.length > 1 ? `<h3 style="margin:16px 0 8px">Próximos treinos</h3>
     ${workouts.slice(1).map(w => `<div class="list-item" onclick="location.hash='#/execucao/${w.id}'">
       <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercícios</div></div><span class="muted">›</span></div>`).join('')}` : ''}
+  ${checkinCard(ck)}
   <h3 style="margin:16px 0 8px">Seu progresso</h3>
   <div class="grid grid-2">
     <div class="card stat"><div class="num">${sessions.length}</div><div class="lbl">Treinos concluídos</div></div>
@@ -793,6 +828,21 @@ async function renderHomeAluno() {
   </div>
   ${records.length ? `<div class="card">${records.slice(0,5).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(String(v))} kg</b></div>`).join('')}
     <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/evolucao">Ver evolução completa</a></div></div>` : ''}`;
+  const ckForm = $('#checkin-form');
+  if (ckForm) ckForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = {
+      workoutDone: $('#ck-workout').checked,
+      waterGlasses: $('#ck-water').value === '' ? null : Number($('#ck-water').value),
+      sleepHours: $('#ck-sleep').value === '' ? null : Number($('#ck-sleep').value),
+      mood: checkinMood || null,
+    };
+    try {
+      const saved = await apiPost('/checkins', body);
+      toast(`Check-in registrado! 🔥 ${saved.streak} dia(s) seguidos.`);
+      route();
+    } catch(err) { handleApiError(err); }
+  });
 }
 
 /* ---------------- EXECUÇÃO DO TREINO ---------------- */
@@ -1236,6 +1286,186 @@ window.gymUnlink = function(id, name) {
       catch(e) { handleApiError(e); }
     });
 };
+
+/* ---------------- CHAT ---------------- */
+let chatPoll = null;
+function stopChatPoll() { if (chatPoll) { clearInterval(chatPoll); chatPoll = null; } }
+
+async function renderChat(studentId) {
+  stopChatPoll();
+  if (isTrainer() && !studentId) return renderChatList();
+  return renderChatConversation(isTrainer() ? studentId : state.user.id);
+}
+
+async function renderChatList() {
+  if (!isTrainer()) { location.hash = '#/home'; return; }
+  view().innerHTML = `<h1>Chat</h1><p class="muted">Carregando…</p>`;
+  let convs = [];
+  try { convs = await apiGet('/chat'); } catch(e) { handleApiError(e); }
+  view().innerHTML = `
+  <div class="page-head"><div><h1>Chat</h1><p>Converse com seus alunos.</p></div></div>
+  ${convs.length === 0 ? `<div class="empty"><div class="big">💬</div><h3>Nenhum aluno ainda</h3><p>Cadastre um aluno para conversar com ele por aqui.</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openAddStudent()">+ Cadastrar aluno</button></div></div>` : ''}
+  ${convs.map(c => `<div class="list-item" onclick="location.hash='#/chat/${c.student.id}'">
+      <div class="avatar">${esc(initials(c.student.name))}</div>
+      <div class="grow"><div class="t">${esc(c.student.name)} ${c.unread ? `<span class="nav-badge">${c.unread}</span>` : ''}</div>
+      <div class="s">${c.lastMessage ? esc(c.lastMessage.body) : 'Nenhuma mensagem ainda'}</div></div>
+      <span class="muted">›</span></div>`).join('')}`;
+}
+
+async function renderChatConversation(sid) {
+  let student = null, trainerName = 'Personal';
+  try {
+    if (isTrainer()) student = await apiGet('/students/' + sid);
+    else { const me = await apiGet('/auth/me'); trainerName = (me.trainer && me.trainer.name) || 'Personal'; }
+  } catch(e) { handleApiError(e); return; }
+  view().innerHTML = `
+  ${isTrainer() ? '<a href="#/chat" class="small">‹ Voltar para conversas</a>' : ''}
+  <div class="page-head" style="margin-top:12px"><div><h1>💬 ${isTrainer() ? esc(student.name) : esc(trainerName)}</h1><p>${isTrainer() ? esc(student.email||'') : 'Converse com seu personal'}</p></div></div>
+  <div class="chat-box" id="chat-box"><p class="muted small" style="text-align:center">Carregando…</p></div>
+  <div class="chat-input-row">
+    <input id="chat-input" type="text" maxlength="1000" placeholder="Escreva sua mensagem…" autocomplete="off">
+    <button class="btn" id="chat-send">Enviar</button>
+  </div>`;
+  const load = async (scroll) => {
+    try {
+      const msgs = await apiGet('/chat/' + sid);
+      const box = $('#chat-box');
+      if (!box) return;
+      box.innerHTML = msgs.length === 0
+        ? '<div class="empty"><div class="big">💬</div><h3>Nenhuma mensagem ainda</h3><p>Comece a conversa aqui.</p></div>'
+        : msgs.map(m => {
+            const mine = (isTrainer() && m.senderType === 'trainer') || (!isTrainer() && m.senderType === 'student');
+            return `<div class="msg ${mine ? 'mine' : 'theirs'}"><div>${esc(m.body)}</div><div class="msg-time">${fmtDateTime(m.createdAt)}${mine ? (m.read ? ' · ✓✓' : ' · ✓') : ''}</div></div>`;
+          }).join('');
+      if (scroll) box.scrollTop = box.scrollHeight;
+      await apiPost('/chat/' + sid + '/read', {}).catch(()=>{});
+      refreshChatBadge();
+    } catch(e) { /* mantém o que está na tela */ }
+  };
+  await load(true);
+  chatPoll = setInterval(() => load(false), 10000);
+  const send = async () => {
+    const input = $('#chat-input');
+    if (!input) return;
+    const body = (input.value || '').trim();
+    if (!body) return;
+    input.value = '';
+    try { await apiPost('/chat/' + sid, { body }); await load(true); }
+    catch(e) { handleApiError(e); }
+  };
+  $('#chat-send').addEventListener('click', send);
+  $('#chat-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+}
+
+/* ---------------- CHECK-IN DIÁRIO (aluno) ---------------- */
+const MOODS = ['Ótimo', 'Bem', 'Mais ou menos', 'Cansado', 'Mal'];
+let checkinMood = '';
+window.setCheckinMood = function(m) {
+  checkinMood = checkinMood === m ? '' : m;
+  document.querySelectorAll('.mood-chip').forEach(b => b.classList.toggle('active', b.dataset.mood === checkinMood));
+};
+function checkinCard(ck) {
+  const streak = ck ? ck.streak || 0 : 0;
+  const today = ck && ck.today ? ck.today : null;
+  checkinMood = today ? (today.mood || '') : '';
+  return `
+  <div class="card" style="border-color:var(--red)">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+      <div><h3>✅ Check-in do dia</h3><p class="small muted">Registre como foi seu dia — vale para a sua sequência.</p></div>
+      <div class="streak" title="Dias seguidos de check-in">🔥 ${streak} dia${streak === 1 ? '' : 's'}</div>
+    </div>
+    <form id="checkin-form">
+      <div class="check-row" style="margin-top:10px">
+        <label class="check-toggle"><input id="ck-workout" type="checkbox" ${today && today.workoutDone ? 'checked' : ''}> Treinei hoje</label>
+      </div>
+      <div class="grid grid-2">
+        <div><label for="ck-water">Água (copos)</label><input id="ck-water" type="number" min="0" max="20" step="1" placeholder="Ex.: 8" value="${today && today.waterGlasses != null ? today.waterGlasses : ''}"></div>
+        <div><label for="ck-sleep">Sono (horas)</label><input id="ck-sleep" type="number" min="0" max="24" step="0.5" placeholder="Ex.: 7,5" value="${today && today.sleepHours != null ? today.sleepHours : ''}"></div>
+      </div>
+      <label>Como você está hoje?</label>
+      <div class="mood-row">${MOODS.map(m => `<button type="button" class="mood-chip ${checkinMood === m ? 'active' : ''}" data-mood="${m}" onclick="setCheckinMood('${m}')">${m}</button>`).join('')}</div>
+      <div class="btn-row"><button class="btn btn-block" type="submit">${today ? 'Atualizar check-in' : 'Registrar check-in'}</button></div>
+    </form>
+  </div>`;
+}
+
+/* ---------------- ASSISTENTE TT ---------------- */
+// Respostas da base curada + catálogo, sem chamadas externas.
+const ASSISTANT_GREETING = 'Olá! Eu sou o Assistente TT. Posso tirar dúvidas sobre exercícios, treino, alimentação e o app. Toque numa sugestão abaixo ou escreva sua pergunta.';
+const ASSISTANT_CHIPS_STUDENT = [
+  'Como executar o agachamento?',
+  'Dica para progredir carga',
+  'O que comer antes do treino?',
+  'Estou com dor muscular, e agora?',
+  'Como funciona o check-in?',
+  'Quantos dias devo treinar por semana?',
+];
+const ASSISTANT_CHIPS_TRAINER = [
+  'Como executar o agachamento?',
+  'Dica para progredir carga',
+  'Exercícios de glúteos',
+  'Como funciona o check-in?',
+];
+let assistantMsgs = [];
+let assistantBusy = false;
+
+function assistantMsgHtml(m) {
+  if (m.from === 'user') return `<div class="msg mine"><div>${esc(m.text)}</div></div>`;
+  let html = '<div class="msg theirs">';
+  if (m.exercise) {
+    html += `<div><b>${esc(m.exercise.name)}</b> <span class="muted small">· ${esc(m.exercise.group||'')}${m.exercise.type ? ' · ' + esc(m.exercise.type) : ''}</span></div>`;
+  }
+  html += `<div style="margin-top:6px">${esc(m.text).replace(/\n\n/g, '<br><br>').replace(/\n/g, '<br>')}</div>`;
+  if (m.exercise && m.exercise.youtubeUrl) {
+    html += `<div style="margin-top:8px"><a href="${esc(m.exercise.youtubeUrl)}" target="_blank" rel="noopener">▶ Assistir ao vídeo no YouTube</a> · <a href="#/exercicio/${m.exercise.id}">Ver exercício no app</a></div>`;
+  }
+  if (m.variants && m.variants.length) {
+    html += `<div class="small muted" style="margin-top:8px">Também na biblioteca: ${m.variants.map(v => esc(v)).join(', ')}</div>`;
+  }
+  if (m.suggestChat) {
+    html += `<div class="btn-row"><a class="btn btn-sm" href="#/chat">💬 Perguntar ao personal</a></div>`;
+  }
+  html += '</div>';
+  return html;
+}
+function renderAssistantMsgs() {
+  const box = $('#assistant-box');
+  if (!box) return;
+  box.innerHTML = assistantMsgs.map(assistantMsgHtml).join('');
+  box.scrollTop = box.scrollHeight;
+}
+window.askAssistant = async function(q) {
+  const text = String(q || '').trim();
+  if (!text || assistantBusy) return;
+  assistantBusy = true;
+  assistantMsgs.push({ from: 'user', text });
+  renderAssistantMsgs();
+  const input = $('#assistant-input');
+  if (input) input.value = '';
+  try {
+    const res = await apiPost('/assistant/ask', { question: text });
+    assistantMsgs.push({ from: 'assistant', text: res.answer, exercise: res.exercise || null, variants: res.variants || [], suggestChat: !!res.suggestChat });
+  } catch(e) {
+    assistantMsgs.push({ from: 'assistant', text: 'Não consegui responder agora. Tente de novo ou chama seu personal no chat.' });
+  } finally { assistantBusy = false; }
+  renderAssistantMsgs();
+};
+async function renderAssistente() {
+  const chips = isTrainer() ? ASSISTANT_CHIPS_TRAINER : ASSISTANT_CHIPS_STUDENT;
+  view().innerHTML = `
+  <div class="page-head"><div><h1>🤖 Assistente TT</h1><p>${isTrainer() ? 'Dúvidas rápidas sobre exercícios e treino.' : 'Tire dúvidas sobre exercícios, treino e o app.'}</p></div></div>
+  <div class="chat-box" id="assistant-box" style="max-height:52vh"></div>
+  <div class="sugg-row">${chips.map(c => `<button class="chip" data-q="${esc(c)}" onclick="askAssistant(this.dataset.q)">${esc(c)}</button>`).join('')}</div>
+  <div class="chat-input-row">
+    <input id="assistant-input" type="text" maxlength="500" placeholder="Pergunte alguma coisa…" autocomplete="off">
+    <button class="btn" id="assistant-send">Enviar</button>
+  </div>`;
+  if (assistantMsgs.length === 0) assistantMsgs.push({ from: 'assistant', text: ASSISTANT_GREETING });
+  renderAssistantMsgs();
+  const send = () => { const inp = $('#assistant-input'); if (inp) askAssistant(inp.value); };
+  $('#assistant-send').addEventListener('click', send);
+  $('#assistant-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+}
 
 /* ---------------- init ---------------- */
 route();
