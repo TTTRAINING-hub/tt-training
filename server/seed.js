@@ -149,6 +149,33 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   user_id INTEGER NOT NULL,
   expires_at ${TS()} NOT NULL
 );
+
+-- Chat entre personal e aluno: uma conversa por aluno, com o personal dono.
+-- sender_type: 'trainer' ou 'student'. read_at NULL = ainda não lida.
+CREATE TABLE IF NOT EXISTS messages (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  sender_type TEXT NOT NULL,
+  body TEXT NOT NULL,
+  read_at ${TS()},
+  created_at ${TS()} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (trainer_id, student_id, created_at);
+
+-- Check-in diário do aluno: um registro por dia (upsert por student_id + data).
+CREATE TABLE IF NOT EXISTS checkins (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  checkin_date TEXT NOT NULL,
+  workout_done ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'FALSE' : '0'},
+  water_glasses INTEGER,
+  sleep_hours REAL,
+  mood TEXT,
+  created_at ${TS()} NOT NULL,
+  UNIQUE (student_id, checkin_date)
+);
+CREATE INDEX IF NOT EXISTS idx_checkins_student_date ON checkins (student_id, checkin_date);
 `;
 
 function loadJson(file) {
