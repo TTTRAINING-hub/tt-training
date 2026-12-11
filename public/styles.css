@@ -294,6 +294,12 @@ input.input-error,select.input-error,textarea.input-error{border-color:var(--red
 .quick-card:active{transform:scale(.98)}
 .quick-card:hover{border-color:rgba(229,9,20,.5)}
 
+/* ---------- IA que monta o treino ---------- */
+.ai-workout-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.ai-cardio{background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.4);color:var(--info);border-radius:var(--r-md);padding:10px 14px;font-size:13px;font-weight:600;margin:10px 0}
+.ai-item-video{font-size:12px;margin-top:2px}
+.ai-item-video a{color:var(--muted)}
+
 @media (min-width:900px){
   .sticky-tools{top:0;margin:0 -28px;padding:12px 28px}
   .hero-workout{padding:24px 28px}
