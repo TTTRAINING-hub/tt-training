@@ -51,6 +51,7 @@ function trainerPublic(t) {
     gym: t.gym || null,
     isOwner: toBool(t.is_owner),
     plan: t.plan,
+    gymManagerId: t.gym_manager_id || null,
     trialUntil: t.trial_until,
     planPaidUntil: t.plan_paid_until || null,
     createdAt: t.created_at,
@@ -1155,6 +1156,136 @@ router.post('/subscription/request', requireAuth, requireTrainer, async (req, re
       status: row.status,
       createdAt: row.created_at,
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- academia
+// Gestão da academia (plano Academia): o gerente vincula personais à sua
+// academia pelo e-mail da conta deles e acompanha a equipe — alunos ativos,
+// recebido e a receber de cada personal. Vincular exige plano Academia ativo
+// ou período de teste (acesso total). Cada personal continua com seu próprio
+// login e vê só os próprios alunos; o gerente vê apenas os totais da equipe.
+
+function gymCanManage(trainer, activeStudents) {
+  const ent = getEntitlement(trainer, activeStudents || 0);
+  return ent.status === 'trial' || (ent.status === 'paid' && ent.plan === 'academia');
+}
+
+async function gymMemberStats(trainerId) {
+  const studentsRow = await get(
+    "SELECT COUNT(*) AS n FROM students WHERE trainer_id = $1 AND active = $2",
+    [trainerId, true]
+  );
+  const receivedRow = await get(
+    "SELECT COALESCE(SUM(amount_cents),0) AS total FROM charges WHERE trainer_id = $1 AND status = 'paid'",
+    [trainerId]
+  );
+  const receivableRow = await get(
+    "SELECT COALESCE(SUM(amount_cents),0) AS total FROM charges WHERE trainer_id = $1 AND status = 'pending'",
+    [trainerId]
+  );
+  return {
+    activeStudents: Number(studentsRow ? studentsRow.n : 0),
+    receivedCents: Number(receivedRow ? receivedRow.total : 0),
+    receivableCents: Number(receivableRow ? receivableRow.total : 0),
+  };
+}
+
+// GET /api/gym — situação da academia do personal logado.
+router.get('/gym', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const me = req.auth.user;
+    const active = await countActiveStudents(me.id);
+    const canManage = gymCanManage(me, active);
+    const members = await query(
+      'SELECT * FROM trainers WHERE gym_manager_id = $1 ORDER BY name ASC',
+      [me.id]
+    );
+    if (members.length > 0) {
+      const withStats = [];
+      for (const m of members) {
+        const stats = await gymMemberStats(m.id);
+        withStats.push({ id: m.id, name: m.name, email: m.email, gym: m.gym || null, ...stats });
+      }
+      return res.json({
+        role: 'manager',
+        canManage,
+        members: withStats,
+        totals: {
+          personals: withStats.length,
+          activeStudents: withStats.reduce((a, m) => a + m.activeStudents, 0),
+          receivedCents: withStats.reduce((a, m) => a + m.receivedCents, 0),
+          receivableCents: withStats.reduce((a, m) => a + m.receivableCents, 0),
+        },
+      });
+    }
+    if (me.gym_manager_id) {
+      const manager = await get('SELECT * FROM trainers WHERE id = $1', [me.gym_manager_id]);
+      return res.json({
+        role: 'member',
+        canManage,
+        manager: manager
+          ? { id: manager.id, name: manager.name, email: manager.email, gym: manager.gym || null }
+          : null,
+        members: [],
+      });
+    }
+    return res.json({ role: 'none', canManage, manager: null, members: [] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/gym/link {email} — gerente vincula um personal à sua academia.
+router.post('/gym/link', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const me = req.auth.user;
+    const active = await countActiveStudents(me.id);
+    if (!gymCanManage(me, active)) {
+      return bad(res, 403, 'PLAN_REQUIRED', 'Vincular personais exige o plano Academia ativo (ou o período de teste).');
+    }
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
+    if (!email) return bad(res, 400, 'VALIDATION', 'Informe o e-mail do personal.');
+    if (email === String(me.email).toLowerCase()) {
+      return bad(res, 400, 'VALIDATION', 'Você não pode vincular a sua própria conta.');
+    }
+    const target = await get('SELECT * FROM trainers WHERE LOWER(email) = $1', [email]);
+    if (!target) {
+      return bad(res, 404, 'NOT_FOUND', 'Nenhum personal encontrado com esse e-mail. Ele precisa criar a conta primeiro.');
+    }
+    if (toBool(target.is_owner)) {
+      return bad(res, 400, 'VALIDATION', 'A conta do dono da plataforma não pode ser vinculada a uma academia.');
+    }
+    if (target.gym_manager_id) {
+      return bad(res, 409, 'ALREADY_LINKED', 'Esse personal já está vinculado a outra academia.');
+    }
+    const ownMembers = await get('SELECT COUNT(*) AS n FROM trainers WHERE gym_manager_id = $1', [target.id]);
+    if (Number(ownMembers.n) > 0) {
+      return bad(res, 409, 'IS_MANAGER', 'Esse personal já gerencia uma academia e não pode ser vinculado como membro.');
+    }
+    await run('UPDATE trainers SET gym_manager_id = $1 WHERE id = $2', [me.id, target.id]);
+    const stats = await gymMemberStats(target.id);
+    return res.status(201).json({
+      id: target.id, name: target.name, email: target.email, gym: target.gym || null, ...stats,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/gym/unlink {trainerId} — gerente desvincula um personal.
+router.post('/gym/unlink', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const trainerId = Number((req.body || {}).trainerId);
+    if (!trainerId) return bad(res, 400, 'VALIDATION', 'Informe o personal.');
+    const target = await get('SELECT * FROM trainers WHERE id = $1', [trainerId]);
+    if (!target || Number(target.gym_manager_id) !== Number(req.auth.userId)) {
+      return bad(res, 404, 'NOT_FOUND', 'Esse personal não está vinculado à sua academia.');
+    }
+    await run('UPDATE trainers SET gym_manager_id = NULL WHERE id = $1', [trainerId]);
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }
