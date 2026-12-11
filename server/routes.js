@@ -230,10 +230,19 @@ router.post('/auth/change-password', requireAuth, async (req, res, next) => {
       return bad(res, 401, 'INVALID_PASSWORD', 'A senha atual está incorreta.');
     }
     const table = req.auth.userType === 'trainer' ? 'trainers' : 'students';
-    const extra = req.auth.userType === 'student' ? ', must_change_password = $3' : '';
-    const params = [hashPassword(newPassword), user.id];
-    if (req.auth.userType === 'student') params.push(false);
-    await run(`UPDATE ${table} SET password_hash = $1 ${extra} WHERE id = $2`, params);
+    // Placeholders em ordem crescente ($1, $2, $3): o modo SQLite traduz
+    // $n para ? em ordem de aparição na string, então $3 antes de $2
+    // trocaria os valores e o UPDATE não afetaria nenhuma linha.
+    let sql;
+    let params;
+    if (req.auth.userType === 'student') {
+      sql = `UPDATE ${table} SET password_hash = $1, must_change_password = $2 WHERE id = $3`;
+      params = [hashPassword(newPassword), false, user.id];
+    } else {
+      sql = `UPDATE ${table} SET password_hash = $1 WHERE id = $2`;
+      params = [hashPassword(newPassword), user.id];
+    }
+    await run(sql, params);
     return res.json({ ok: true, message: 'Senha alterada com sucesso.' });
   } catch (err) {
     return next(err);
