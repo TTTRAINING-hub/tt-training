@@ -197,7 +197,12 @@ async function route() {
   const page = parts[0] || 'login';
   state.route = parts.join('/');
   if (state.token && !state.user) {
-    try { state.user = await apiGet('/auth/me'); } catch(e) { /* logout já feito no 401 */ return; }
+    try {
+      const me = await apiGet('/auth/me');
+      // /auth/me devolve {user, entitlement} (personal) ou {user, trainer} (aluno):
+      // é preciso desembrulhar o usuário, senão nome, plano e dono somem.
+      state.user = me.user || me;
+    } catch(e) { /* logout já feito no 401 */ return; }
   }
   if (!state.user && page !== 'login') { location.hash = '#/login'; return; }
   if (state.user && page === 'login') { location.hash = isTrainer() ? '#/resumo' : '#/home'; return; }
