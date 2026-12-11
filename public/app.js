@@ -213,6 +213,7 @@ const NAV_TRAINER = [
   { hash:'#/assistente', icon:'🤖', label:'Assistente' },
   { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
   { hash:'#/montador', icon:'📋', label:'Montar' },
+  { hash:'#/ia', icon:'⚡', label:'IA' },
   { hash:'#/modelos', icon:'✨', label:'Modelos' },
   { hash:'#/financeiro', icon:'💰', label:'Financeiro' },
   { hash:'#/academia', icon:'🏢', label:'Academia' },
@@ -294,7 +295,7 @@ async function route() {
     modelos: renderModelos, home: renderHomeAluno, execucao: renderExecucao,
     evolucao: renderEvolucao, avaliacoes: renderAvaliacoes, financeiro: renderFinanceiro,
     assinatura: renderAssinatura, assinaturas: renderAssinaturas, academia: renderAcademia,
-    chat: renderChat, assistente: renderAssistente,
+    chat: renderChat, assistente: renderAssistente, ia: renderAI,
   };
   const fn = pages[page] || renderLogin;
   try { await fn(parts[1]); } catch(e) { handleApiError(e); }
@@ -441,6 +442,7 @@ async function renderResumo() {
   <div class="quick-grid">
     <button class="quick-card" onclick="openAddStudent()"><span class="q-ico">👥</span><span><span class="q-t">Novo aluno</span><br><span class="q-s">Cadastrar e liberar acesso</span></span></button>
     <a class="quick-card" href="#/montador"><span class="q-ico">📋</span><span><span class="q-t">Montar treino</span><br><span class="q-s">Do zero, com a biblioteca</span></span></a>
+    <a class="quick-card" href="#/ia"><span class="q-ico">⚡</span><span><span class="q-t">Montar com IA</span><br><span class="q-s">Treino gerado em segundos</span></span></a>
     <a class="quick-card" href="#/modelos"><span class="q-ico">✨</span><span><span class="q-t">Modelos prontos</span><br><span class="q-s">5 treinos validados</span></span></a>
     <a class="quick-card" href="#/financeiro"><span class="q-ico">💰</span><span><span class="q-t">Financeiro</span><br><span class="q-s">Cobranças e recebimentos</span></span></a>
   </div>
@@ -819,6 +821,7 @@ async function renderMontador(id) {
   <div id="b-results"></div>
   <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
     <button class="btn" style="flex:1" onclick="saveBuilder()">Salvar treino</button>
+    <a class="btn btn-ghost" href="#/ia${b.studentId ? '?studentId='+b.studentId : ''}">⚡ Montar com IA</a>
     ${b.id ? `<button class="btn btn-ghost" onclick="duplicateWorkout('${b.id}')">Duplicar</button><button class="btn btn-ghost" onclick="openBulkAssign()">Aplicar a outros</button>` : ''}
     <button class="btn btn-ghost" onclick="cancelBuilder()">Cancelar</button>
   </div>`;
@@ -924,7 +927,8 @@ async function renderModelos() {
   view().innerHTML = `<h1>Modelos prontos</h1><p class="muted">Carregando…</p>`;
   try { state.templates = await apiGet('/templates'); await loadStudents(); } catch(e) { handleApiError(e); }
   view().innerHTML = `
-  <div class="page-head"><div><h1>Modelos prontos</h1><p>5 treinos validados — aplique a um aluno em um toque.</p></div></div>
+  <div class="page-head"><div><h1>Modelos prontos</h1><p>5 treinos validados — aplique a um aluno em um toque.</p></div>
+  <a class="btn btn-sm" href="#/ia">⚡ Montar com IA</a></div>
   ${state.templates.length === 0 ? '<div class="empty"><div class="big">✨</div><h3>Nenhum modelo disponível</h3><p>Os modelos ainda não foram carregados no servidor.</p></div>' : ''}
   <div class="grid grid-2">
   ${state.templates.map(t => {
@@ -961,6 +965,231 @@ window.openApplyTemplate = function(tid, tname) {
       location.hash = '#/aluno/' + studentId;
     } catch(err) { handleApiError(err); }
   });
+};
+
+/* ---------------- IA QUE MONTA O TREINO ---------------- */
+// Form → prévia gerada pela IA → revisão (trocar exercício, ajustar séries/
+// reps/descanso, remover, adicionar) → aplicar ao aluno. A geração é do
+// motor por regras em server/ai_workout.js (custo zero, sem API externa).
+const AI_GOALS = [
+  { id:'hipertrofia', label:'Hipertrofia', emoji:'💪' },
+  { id:'emagrecimento', label:'Emagrecimento', emoji:'🔥' },
+  { id:'iniciante', label:'Iniciante', emoji:'🌱' },
+  { id:'feminino', label:'Feminino', emoji:'👩' },
+  { id:'terceira', label:'Terceira idade', emoji:'🧓' },
+];
+const AI_LEVELS = ['iniciante', 'intermediário', 'avançado'];
+const AI_DAYS = [2, 3, 4, 5, 6];
+const AI_MINUTES = [30, 45, 60, 75];
+const AI_EQUIPMENT = [
+  { id:'academia', label:'Academia completa' },
+  { id:'halteres', label:'Halteres em casa' },
+  { id:'corporal', label:'Peso corporal' },
+];
+const AI_RESTRICTIONS = [
+  { id:'joelho', label:'Joelho' },
+  { id:'lombar', label:'Lombar' },
+  { id:'ombro', label:'Ombro' },
+];
+const AI_FOCUS = ['', 'Glúteos', 'Peitoral', 'Costas', 'Quadríceps', 'Bíceps'];
+let aiForm = { studentId:'', goal:'hipertrofia', level:'iniciante', days:3, minutes:60, equipment:'academia', restrictions:[], focus:'' };
+let aiResult = null;
+let aiBusy = false;
+
+function bindChipRow(sel, onPick, multi) {
+  document.querySelectorAll(sel + ' .chip').forEach(c => c.addEventListener('click', () => {
+    if (multi) {
+      c.classList.toggle('active');
+      onPick(c.dataset.v, c.classList.contains('active'));
+    } else {
+      document.querySelectorAll(sel + ' .chip').forEach(x => x.classList.remove('active'));
+      c.classList.add('active');
+      onPick(c.dataset.v);
+    }
+  }));
+}
+
+async function renderAI() {
+  if (!isTrainer()) { location.hash = '#/home'; return; }
+  const params = state.query || new URLSearchParams();
+  if (params.get('studentId') && !aiForm.studentId) aiForm.studentId = params.get('studentId');
+  view().innerHTML = `<h1>⚡ Montar com IA</h1><p class="muted">Carregando…</p>`;
+  try { await loadStudents(); await loadExercises(); } catch(e) { handleApiError(e); }
+  if (aiResult) return renderAIPreview();
+  const f = aiForm;
+  const actives = state.students.filter(s => s.active !== false);
+  view().innerHTML = `
+  <div class="page-head"><div><h1>⚡ Montar com IA</h1><p>A IA monta o treino completo do aluno em segundos — você revisa, ajusta e aplica.</p></div></div>
+  <div class="card">
+    <label for="ai-student">Aluno</label>
+    <select id="ai-student"><option value="">Selecione o aluno…</option>
+      ${actives.map(s=>`<option value="${s.id}" ${String(f.studentId)===String(s.id)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
+    <label>Objetivo</label>
+    <div class="chips" id="ai-goal-chips">${AI_GOALS.map(g=>`<button class="chip ${f.goal===g.id?'active':''}" data-v="${g.id}">${g.emoji} ${g.label}</button>`).join('')}</div>
+    <label>Nível do aluno</label>
+    <div class="chips" id="ai-level-chips">${AI_LEVELS.map(l=>`<button class="chip ${f.level===l?'active':''}" data-v="${l}">${l[0].toUpperCase()+l.slice(1)}</button>`).join('')}</div>
+    <label>Dias por semana</label>
+    <div class="chips" id="ai-days-chips">${AI_DAYS.map(d=>`<button class="chip ${f.days===d?'active':''}" data-v="${d}">${d}x</button>`).join('')}</div>
+    <label>Duração da sessão</label>
+    <div class="chips" id="ai-min-chips">${AI_MINUTES.map(m=>`<button class="chip ${f.minutes===m?'active':''}" data-v="${m}">${m} min</button>`).join('')}</div>
+    <label>Equipamento disponível</label>
+    <div class="chips" id="ai-eq-chips">${AI_EQUIPMENT.map(e=>`<button class="chip ${f.equipment===e.id?'active':''}" data-v="${e.id}">${e.label}</button>`).join('')}</div>
+    <label>Restrições (toque para marcar)</label>
+    <div class="chips" id="ai-restr-chips">${AI_RESTRICTIONS.map(r=>`<button class="chip ${f.restrictions.includes(r.id)?'active':''}" data-v="${r.id}">${r.label}</button>`).join('')}</div>
+    <label for="ai-focus">Foco extra (opcional)</label>
+    <select id="ai-focus">
+      <option value="">Sem foco extra</option>
+      ${AI_FOCUS.filter(Boolean).map(g=>`<option value="${g}" ${f.focus===g?'selected':''}>${g}</option>`).join('')}
+    </select>
+    <div class="btn-row"><button class="btn btn-block" id="ai-generate" onclick="generateAI()">✨ Gerar treino com IA</button></div>
+    <p class="small muted" style="margin-top:10px">A IA usa o catálogo de 120 exercícios com vídeo, respeita as restrições do aluno e evita repetir o mesmo exercício em dias seguidos. Você revisa tudo antes de aplicar.</p>
+  </div>
+  <div class="btn-row"><a class="btn btn-ghost" href="#/montador">Montar do zero</a><a class="btn btn-ghost" href="#/modelos">Ver modelos prontos</a></div>`;
+  bindChipRow('#ai-goal-chips', v => { aiForm.goal = v; });
+  bindChipRow('#ai-level-chips', v => { aiForm.level = v; });
+  bindChipRow('#ai-days-chips', v => { aiForm.days = Number(v); });
+  bindChipRow('#ai-min-chips', v => { aiForm.minutes = Number(v); });
+  bindChipRow('#ai-eq-chips', v => { aiForm.equipment = v; });
+  bindChipRow('#ai-restr-chips', (v, on) => {
+    aiForm.restrictions = on
+      ? [...aiForm.restrictions, v]
+      : aiForm.restrictions.filter(r => r !== v);
+  }, true);
+  $('#ai-student').addEventListener('change', e => { aiForm.studentId = e.target.value; });
+  $('#ai-focus').addEventListener('change', e => { aiForm.focus = e.target.value; });
+}
+
+window.generateAI = async function() {
+  const f = aiForm;
+  const studentId = ($('#ai-student') || {}).value || f.studentId;
+  if (!studentId) { toast('Selecione o aluno.', 'err'); return; }
+  f.studentId = studentId;
+  f.focus = ($('#ai-focus') || {}).value || '';
+  if (aiBusy) return;
+  aiBusy = true;
+  const btn = $('#ai-generate');
+  if (btn) { btn.classList.add('loading'); btn.disabled = true; }
+  try {
+    aiResult = await apiPost('/ai/workout', {
+      studentId, goal: f.goal, level: f.level, daysPerWeek: f.days,
+      sessionMinutes: f.minutes, equipment: f.equipment,
+      restrictions: f.restrictions, focus: f.focus,
+    });
+    renderAIPreview();
+    toast('Treino gerado pela IA! Revise e aplique ao aluno.');
+  } catch(e) { handleApiError(e); }
+  finally { aiBusy = false; }
+};
+
+function renderAIPreview() {
+  const r = aiResult;
+  const student = state.students.find(s => String(s.id) === String(r.studentId));
+  const exById = Object.fromEntries(state.exercises.map(x => [String(x.id), x]));
+  view().innerHTML = `
+  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="aiResult=null;renderAI()">‹ Voltar e gerar outro</button></div>
+  <div class="page-head" style="margin-top:12px"><div><h1>⚡ Treino gerado pela IA</h1>
+  <p>${esc(student ? student.name : '')} · ${esc(r.goalLabel || '')} · ${r.daysPerWeek}x por semana · ${r.sessionMinutes} min por sessão · ${esc(r.equipmentLabel || '')}</p></div></div>
+  ${r.warnings && r.warnings.length ? `<div class="card" style="border-color:var(--warn)"><h3>⚠️ Ajustes feitos pela IA</h3>${r.warnings.map(w=>`<p class="small muted">${esc(w)}</p>`).join('')}</div>` : ''}
+  ${r.workouts.map((w, wi) => `
+    <div class="card">
+      <div class="ai-workout-head"><div><h3>${esc(w.name)}</h3><p class="small muted">${w.items.length} exercícios · ${esc(r.prescription.sets)} séries de ${esc(r.prescription.reps)} reps · descanso ${r.prescription.restSeconds}s</p></div>
+      <button class="btn btn-ghost btn-sm" onclick="aiAddExercise(${wi})">+ Exercício</button></div>
+      ${w.cardio ? `<div class="ai-cardio">🏃 ${esc(w.cardio)}</div>` : ''}
+      ${w.items.map((it, ii) => { const ex = exById[String(it.exerciseId)] || {}; return `
+        <div class="builder-item">
+          <div class="grow">
+            <b>${ii+1}. ${esc(it.name || ex.name || 'Exercício')}</b> <span class="muted small">${esc(it.group || '')}${ex.channel ? ' · ' + esc(ex.channel) : ''}</span>
+            ${it.youtubeUrl ? `<div class="ai-item-video"><a href="${esc(it.youtubeUrl)}" target="_blank" rel="noopener">▶ Ver vídeo</a></div>` : ''}
+            <div class="mini">
+              <div><label>Séries</label><input type="text" value="${esc(it.sets)}" data-w="${wi}" data-i="${ii}" data-f="sets"></div>
+              <div><label>Reps</label><input type="text" value="${esc(it.reps)}" data-w="${wi}" data-i="${ii}" data-f="reps"></div>
+              <div><label>Descanso (s)</label><input type="number" min="0" max="600" step="15" value="${it.restSeconds}" data-w="${wi}" data-i="${ii}" data-f="restSeconds"></div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <button class="icon-btn" title="Trocar exercício" onclick="aiSwapExercise(${wi},${ii})">⇄</button>
+            <button class="icon-btn" title="Remover" onclick="aiRemoveItem(${wi},${ii})">✕</button>
+          </div>
+        </div>`; }).join('')}
+    </div>`).join('')}
+  <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
+    <button class="btn" style="flex:1" id="ai-apply" onclick="applyAI()">Aplicar ${r.workouts.length} treino(s) ao aluno</button>
+    <button class="btn btn-ghost" onclick="aiResult=null;renderAI()">Gerar outro</button>
+  </div>`;
+  document.querySelectorAll('#view input[data-w]').forEach(inp => inp.addEventListener('change', e => {
+    const { w, i, f } = e.target.dataset;
+    aiResult.workouts[+w].items[+i][f] = f === 'restSeconds' ? (Number(e.target.value) || 0) : e.target.value;
+  }));
+}
+
+window.aiSwapExercise = function(wi, ii) {
+  const item = aiResult.workouts[wi].items[ii];
+  const inWorkout = new Set(aiResult.workouts[wi].items.map(x => String(x.exerciseId)));
+  const alts = state.exercises.filter(ex => ex.group === item.group && !inWorkout.has(String(ex.id))).slice(0, 30);
+  openModal(`<h3>Trocar exercício</h3><p class="small muted">Alternativas de ${esc(item.group)}:</p>
+    ${alts.length === 0 ? '<p class="muted">Sem alternativas neste grupo.</p>' : alts.map(ex => `<div class="list-item" onclick="aiDoSwap(${wi},${ii},${ex.id})"><div class="grow"><div class="t">${esc(ex.name)}</div><div class="s">${esc(ex.channel||'')}</div></div><span class="muted">›</span></div>`).join('')}`);
+};
+window.aiDoSwap = function(wi, ii, exId) {
+  const ex = state.exercises.find(x => String(x.id) === String(exId));
+  if (!ex) return;
+  const item = aiResult.workouts[wi].items[ii];
+  item.exerciseId = ex.id; item.name = ex.name; item.group = ex.group;
+  item.type = ex.type; item.youtubeUrl = ex.youtubeUrl; item.videoId = ex.videoId;
+  closeModal(); renderAIPreview(); toast(ex.name + ' entrou no lugar.');
+};
+window.aiRemoveItem = function(wi, ii) {
+  aiResult.workouts[wi].items.splice(ii, 1);
+  renderAIPreview();
+};
+window.aiAddExercise = function(wi) {
+  const w = aiResult.workouts[wi];
+  const inWorkout = new Set(w.items.map(x => String(x.exerciseId)));
+  openModal(`<h3>Adicionar exercício ao ${esc(w.name)}</h3>
+    <input class="search" id="ai-add-search" type="search" placeholder="Buscar exercício…">
+    <div id="ai-add-list"></div>`);
+  const renderList = q => {
+    const qq = (q || '').toLowerCase();
+    const res = state.exercises.filter(ex => !inWorkout.has(String(ex.id)) && (!qq || ex.name.toLowerCase().includes(qq))).slice(0, 20);
+    $('#ai-add-list').innerHTML = res.map(ex => `<div class="list-item" onclick="aiDoAdd(${wi},${ex.id})"><div class="grow"><div class="t">${esc(ex.name)}</div><div class="s">${esc(ex.group||'')} · ${esc(ex.channel||'')}</div></div><span class="badge">+ Adicionar</span></div>`).join('') || '<p class="muted small">Nenhum exercício encontrado.</p>';
+  };
+  renderList('');
+  $('#ai-add-search').addEventListener('input', e => renderList(e.target.value));
+};
+window.aiDoAdd = function(wi, exId) {
+  const ex = state.exercises.find(x => String(x.id) === String(exId));
+  if (!ex) return;
+  const p = aiResult.prescription;
+  aiResult.workouts[wi].items.push({ exerciseId: ex.id, name: ex.name, group: ex.group, type: ex.type, videoId: ex.videoId, youtubeUrl: ex.youtubeUrl, sets: p.sets, reps: p.reps, restSeconds: p.restSeconds });
+  closeModal(); renderAIPreview(); toast(ex.name + ' adicionado.');
+};
+window.applyAI = async function() {
+  const r = aiResult;
+  if (!r || aiBusy) return;
+  const empty = r.workouts.findIndex(w => !w.items.length);
+  if (empty >= 0) { toast(`O ${r.workouts[empty].name} ficou sem exercícios. Adicione ao menos um.`, 'err'); return; }
+  aiBusy = true;
+  const btn = $('#ai-apply');
+  if (btn) { btn.classList.add('loading'); btn.disabled = true; }
+  let ok = 0;
+  for (const w of r.workouts) {
+    try {
+      await apiPost('/workouts', { studentId: r.studentId, name: w.name, items: w.items.map(it => ({ exerciseId: it.exerciseId, sets: it.sets, reps: it.reps, restSeconds: it.restSeconds })) });
+      ok++;
+    } catch(e) { /* segue para os demais; o resumo aparece no final */ }
+  }
+  aiBusy = false;
+  if (ok === r.workouts.length) {
+    toast(`${ok} treino(s) aplicado(s) ao aluno! 🎉`);
+    const sid = r.studentId;
+    aiResult = null;
+    location.hash = '#/aluno/' + sid;
+  } else if (ok > 0) {
+    toast(`${ok} de ${r.workouts.length} treino(s) aplicado(s). Verifique os demais.`, 'err');
+    renderAIPreview();
+  } else {
+    toast('Não foi possível aplicar os treinos.', 'err');
+    renderAIPreview();
+  }
 };
 
 /* ---------------- HOME DO ALUNO ---------------- */
