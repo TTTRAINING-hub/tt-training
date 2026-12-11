@@ -300,6 +300,22 @@ input.input-error,select.input-error,textarea.input-error{border-color:var(--red
 .ai-item-video{font-size:12px;margin-top:2px}
 .ai-item-video a{color:var(--muted)}
 
+/* ---------- dieta ---------- */
+.macro-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.macro{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:10px 4px;text-align:center}
+.macro .num{font-family:var(--font-title);font-size:16px}
+.macro .lbl{font-size:10px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.3px}
+.meal-status{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.meal-status .chip{cursor:pointer}
+.meal-status .chip.done{background:var(--ok);border-color:var(--ok);color:#fff}
+.meal-status .chip.missed{background:var(--red);border-color:var(--red);color:#fff}
+.meal-status .chip.swapped{background:var(--warn);border-color:var(--warn);color:#111}
+.food-row{display:flex;gap:8px;align-items:center;margin:8px 0}
+.food-row input:first-child{flex:1;min-width:0}
+.food-row input[type=number]{width:88px;flex-shrink:0;text-align:center}
+.food-row .icon-btn{flex-shrink:0}
+.diet-note{background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.35);color:var(--info);border-radius:var(--r-md);padding:10px 14px;font-size:13px;font-weight:600;margin:12px 0}
+
 @media (min-width:900px){
   .sticky-tools{top:0;margin:0 -28px;padding:12px 28px}
   .hero-workout{padding:24px 28px}
