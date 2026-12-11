@@ -14,6 +14,7 @@ const {
   verifyPassword,
 } = require('./auth');
 const { PLANS, PLAN_LIST, FEES, feeForMethod, getEntitlement } = require('./plans');
+const assistant = require('./assistant');
 
 const router = express.Router();
 
@@ -895,6 +896,293 @@ router.get('/evolution/:studentId', requireAuth, async (req, res, next) => {
       maxLoadByExercise: Object.values(maxByExercise),
       weightHistory: assessments.map((a) => ({ date: a.created_at, weightKg: Number(a.weight_kg) })),
     });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- chat
+// Chat entre personal e aluno: uma conversa por aluno. O personal só vê os
+// próprios alunos; o aluno só conversa com o próprio personal.
+
+// Resolve o aluno da conversa: personal dono ou o próprio aluno.
+async function chatStudent(studentId, auth) {
+  const student = await get('SELECT * FROM students WHERE id = $1', [studentId]);
+  if (!student) return { error: 'NOT_FOUND' };
+  if (auth.userType === 'trainer' && student.trainer_id === auth.userId) return { student };
+  if (auth.userType === 'student' && student.id === auth.userId) return { student };
+  return { error: 'FORBIDDEN' };
+}
+
+function messagePublic(m) {
+  return {
+    id: m.id,
+    trainerId: m.trainer_id,
+    studentId: m.student_id,
+    senderType: m.sender_type,
+    body: m.body,
+    read: m.read_at != null,
+    readAt: m.read_at || null,
+    createdAt: m.created_at,
+  };
+}
+
+// GET /api/chat/unread — não lidas (personal: por aluno; aluno: do personal).
+// Deve vir antes de /chat/:studentId, senão 'unread' vira :studentId.
+router.get('/chat/unread', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType === 'trainer') {
+      const rows = await query(
+        `SELECT student_id AS student_id, COUNT(*) AS n FROM messages
+         WHERE trainer_id = $1 AND sender_type = 'student' AND read_at IS NULL GROUP BY student_id`,
+        [req.auth.userId]
+      );
+      const byStudent = {};
+      let total = 0;
+      for (const r of rows) {
+        byStudent[r.student_id] = Number(r.n);
+        total += Number(r.n);
+      }
+      return res.json({ total, byStudent });
+    }
+    const row = await get(
+      `SELECT COUNT(*) AS n FROM messages WHERE student_id = $1 AND sender_type = 'trainer' AND read_at IS NULL`,
+      [req.auth.userId]
+    );
+    return res.json({ total: Number(row.n), byStudent: {} });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/chat — conversas do personal: última mensagem + não lidas por aluno.
+router.get('/chat', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const students = await query(
+      'SELECT * FROM students WHERE trainer_id = $1 ORDER BY name',
+      [req.auth.userId]
+    );
+    const out = [];
+    for (const s of students) {
+      const last = await get(
+        `SELECT * FROM messages WHERE trainer_id = $1 AND student_id = $2
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [req.auth.userId, s.id]
+      );
+      const unreadRow = await get(
+        `SELECT COUNT(*) AS n FROM messages
+         WHERE trainer_id = $1 AND student_id = $2 AND sender_type = 'student' AND read_at IS NULL`,
+        [req.auth.userId, s.id]
+      );
+      out.push({
+        student: studentPublic(s),
+        lastMessage: last ? messagePublic(last) : null,
+        unread: Number(unreadRow.n),
+      });
+    }
+    return res.json(out);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/chat/:studentId — últimas 200 mensagens da conversa.
+router.get('/chat/:studentId', requireAuth, async (req, res, next) => {
+  try {
+    const { student, error } = await chatStudent(req.params.studentId, req.auth);
+    if (error === 'NOT_FOUND') return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    if (error === 'FORBIDDEN') return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a esta conversa.');
+    const rows = await query(
+      `SELECT * FROM messages WHERE trainer_id = $1 AND student_id = $2
+       ORDER BY created_at ASC, id ASC LIMIT 200`,
+      [student.trainer_id, student.id]
+    );
+    return res.json(rows.map(messagePublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/chat/:studentId {body} — envia mensagem.
+router.post('/chat/:studentId', requireAuth, async (req, res, next) => {
+  try {
+    const { student, error } = await chatStudent(req.params.studentId, req.auth);
+    if (error === 'NOT_FOUND') return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    if (error === 'FORBIDDEN') return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a esta conversa.');
+    const body = String((req.body || {}).body || '').trim();
+    if (!body) return bad(res, 400, 'VALIDATION', 'Escreva uma mensagem.');
+    if (body.length > 1000) {
+      return bad(res, 400, 'VALIDATION', 'A mensagem deve ter no máximo 1000 caracteres.');
+    }
+    const inserted = await run(
+      `INSERT INTO messages (trainer_id, student_id, sender_type, body, read_at, created_at)
+       VALUES ($1,$2,$3,$4,NULL,$5) RETURNING id`,
+      [student.trainer_id, student.id, req.auth.userType, body, nowIso()]
+    );
+    const m = await get('SELECT * FROM messages WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json(messagePublic(m));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/chat/:studentId/read — marca como lidas as mensagens do outro.
+router.post('/chat/:studentId/read', requireAuth, async (req, res, next) => {
+  try {
+    const { student, error } = await chatStudent(req.params.studentId, req.auth);
+    if (error === 'NOT_FOUND') return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    if (error === 'FORBIDDEN') return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a esta conversa.');
+    const other = req.auth.userType === 'trainer' ? 'student' : 'trainer';
+    const r = await run(
+      `UPDATE messages SET read_at = $1
+       WHERE trainer_id = $2 AND student_id = $3 AND sender_type = $4 AND read_at IS NULL`,
+      [nowIso(), student.trainer_id, student.id, other]
+    );
+    return res.json({ ok: true, marked: r.changes });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- check-in diário
+// Um check-in por aluno por dia (treinou? água, sono, humor), com sequência
+// de dias consecutivos. Reenvio no mesmo dia atualiza o registro do dia.
+
+const MOODS = ['Ótimo', 'Bem', 'Mais ou menos', 'Cansado', 'Mal'];
+
+// Dias consecutivos com check-in, contando de hoje para trás
+// (se ainda não houve check-in hoje, conta a partir de ontem).
+function calcStreak(dateStrs, today) {
+  const set = new Set(dateStrs);
+  let streak = 0;
+  const d = new Date(today + 'T12:00:00Z');
+  if (!set.has(today)) d.setUTCDate(d.getUTCDate() - 1);
+  while (set.has(d.toISOString().slice(0, 10))) {
+    streak += 1;
+    d.setUTCDate(d.getUTCDate() - 1);
+  }
+  return streak;
+}
+
+function checkinPublic(c) {
+  return {
+    id: c.id,
+    studentId: c.student_id,
+    date: c.checkin_date,
+    workoutDone: toBool(c.workout_done),
+    waterGlasses: c.water_glasses ?? null,
+    sleepHours: c.sleep_hours ?? null,
+    mood: c.mood || null,
+    createdAt: c.created_at,
+  };
+}
+
+// POST /api/checkins — só o aluno registra o check-in do dia.
+router.post('/checkins', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra o check-in do dia.');
+    }
+    const { date, workoutDone, waterGlasses, sleepHours, mood } = req.body || {};
+    const d = date ? String(date).slice(0, 10) : todayStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      return bad(res, 400, 'VALIDATION', 'Data inválida (use AAAA-MM-DD).');
+    }
+    if (d > todayStr()) {
+      return bad(res, 400, 'VALIDATION', 'Não é possível registrar check-in de data futura.');
+    }
+    const water =
+      waterGlasses === undefined || waterGlasses === null || waterGlasses === ''
+        ? null
+        : Number(waterGlasses);
+    if (water !== null && (!Number.isInteger(water) || water < 0 || water > 20)) {
+      return bad(res, 400, 'VALIDATION', 'Água deve ser de 0 a 20 copos.');
+    }
+    const sleep =
+      sleepHours === undefined || sleepHours === null || sleepHours === ''
+        ? null
+        : Number(sleepHours);
+    if (sleep !== null && (Number.isNaN(sleep) || sleep < 0 || sleep > 24)) {
+      return bad(res, 400, 'VALIDATION', 'Sono deve ser de 0 a 24 horas.');
+    }
+    if (mood && !MOODS.includes(mood)) {
+      return bad(res, 400, 'VALIDATION', 'Humor inválido.');
+    }
+    await run(
+      `INSERT INTO checkins (student_id, checkin_date, workout_done, water_glasses, sleep_hours, mood, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (student_id, checkin_date)
+       DO UPDATE SET workout_done = EXCLUDED.workout_done, water_glasses = EXCLUDED.water_glasses,
+                     sleep_hours = EXCLUDED.sleep_hours, mood = EXCLUDED.mood,
+                     created_at = EXCLUDED.created_at`,
+      [req.auth.userId, d, Boolean(workoutDone), water, sleep, mood || null, nowIso()]
+    );
+    const row = await get(
+      'SELECT * FROM checkins WHERE student_id = $1 AND checkin_date = $2',
+      [req.auth.userId, d]
+    );
+    const dates = await query(
+      'SELECT checkin_date FROM checkins WHERE student_id = $1',
+      [req.auth.userId]
+    );
+    return res.status(201).json({
+      ...checkinPublic(row),
+      streak: calcStreak(dates.map((r) => r.checkin_date), todayStr()),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/checkins?studentId=&days=30 — personal dono ou o próprio aluno.
+// Devolve a sequência atual, o check-in de hoje e os últimos registros.
+router.get('/checkins', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId, days } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver os seus próprios check-ins.');
+      }
+    }
+    const limit = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
+    const rows = await query(
+      'SELECT * FROM checkins WHERE student_id = $1 ORDER BY checkin_date DESC LIMIT $2',
+      [targetStudentId, limit]
+    );
+    const allDates = await query(
+      'SELECT checkin_date FROM checkins WHERE student_id = $1',
+      [targetStudentId]
+    );
+    const todayRow = rows.find((r) => r.checkin_date === todayStr());
+    return res.json({
+      streak: calcStreak(allDates.map((r) => r.checkin_date), todayStr()),
+      today: todayRow ? checkinPublic(todayRow) : null,
+      checkins: rows.map(checkinPublic),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- assistente TT
+// POST /api/assistant/ask {question} — respostas da base de conhecimento curada
+// + catálogo de exercícios. Sem chamadas externas, sem custo. Vale para
+// personal e aluno.
+router.post('/assistant/ask', requireAuth, async (req, res, next) => {
+  try {
+    const { question } = req.body || {};
+    if (!question || !String(question).trim()) {
+      return bad(res, 400, 'VALIDATION', 'Escreva sua pergunta.');
+    }
+    const result = await assistant.answer(String(question), query);
+    return res.json(result);
   } catch (err) {
     return next(err);
   }
