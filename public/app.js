@@ -43,6 +43,62 @@ const ytEmbed = ex => {
   return id ? `https://www.youtube-nocookie.com/embed/${id}` : null;
 };
 
+/* ---------------- offline-first: rascunhos e fila de sincronização ----------------
+   O maior motivo de reclamação contra MFIT/Tecnofit é perder treino sem
+   internet e o cronômetro parar ao trocar de app. Aqui o progresso do treino,
+   o rascunho do montador e o descanso sobrevivem a troca de app, bloqueio de
+   tela e queda de conexão — tudo em localStorage, sincronizado depois. */
+const lsGet = (k, fb) => { try { const v = localStorage.getItem(k); return v == null ? fb : JSON.parse(v); } catch(_) { return fb; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch(_) {} };
+const lsDel = k => { try { localStorage.removeItem(k); } catch(_) {} };
+
+/* progresso da execução do treino (séries feitas, reps e cargas) */
+const execDraftKey = wid => 'tt_exec_' + wid;
+function saveExecDraft() {
+  if (!state.exec) return;
+  lsSet(execDraftKey(state.exec.workoutId), { workoutId: state.exec.workoutId, items: state.exec.items, savedAt: Date.now() });
+}
+function loadExecDraft(wid) { return lsGet(execDraftKey(wid), null); }
+function clearExecDraft(wid) { lsDel(execDraftKey(wid)); }
+
+/* descanso: guardamos o instante de término (relógio), não um contador em
+   memória — assim ele continua certo mesmo com o app em segundo plano. */
+const TIMER_KEY = 'tt_rest_timer';
+function persistTimer(endAt, itemIdx, workoutId, seconds) { lsSet(TIMER_KEY, { endAt, itemIdx, workoutId, seconds }); }
+function readPersistedTimer() { return lsGet(TIMER_KEY, null); }
+function clearPersistedTimer() { lsDel(TIMER_KEY); }
+
+/* sessões concluídas sem internet entram na fila e são enviadas depois */
+const PENDING_KEY = 'tt_pending_sessions';
+function queuePendingSession(payload) {
+  const q = lsGet(PENDING_KEY, []);
+  q.push({ ...payload, queuedAt: new Date().toISOString() });
+  lsSet(PENDING_KEY, q);
+}
+function pendingSessionsCount() { return lsGet(PENDING_KEY, []).length; }
+async function flushPendingSessions() {
+  if (!state.token) return;
+  const q = lsGet(PENDING_KEY, []);
+  if (!q.length) return;
+  const remaining = [];
+  let sent = 0;
+  for (const p of q) {
+    try { await apiPost('/sessions', { workoutId: p.workoutId, logs: p.logs }); sent++; }
+    catch(_) { remaining.push(p); }
+  }
+  lsSet(PENDING_KEY, remaining);
+  if (sent > 0) toast(sent === 1 ? 'Treino enviado ao servidor. ✅' : sent + ' treinos enviados ao servidor. ✅');
+}
+
+/* rascunho do montador: o treino em construção não se perde se a aba fechar */
+const BUILDER_DRAFT_KEY = 'tt_builder_draft';
+function saveBuilderDraft() {
+  if (!state.builder || state.builder.id) return;
+  lsSet(BUILDER_DRAFT_KEY, { studentId: state.builder.studentId, name: state.builder.name, items: state.builder.items });
+}
+function loadBuilderDraft() { return lsGet(BUILDER_DRAFT_KEY, null); }
+function clearBuilderDraft() { lsDel(BUILDER_DRAFT_KEY); }
+
 /* ---------------- PWA: instalar o app na tela inicial ---------------- */
 let deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -230,6 +286,7 @@ async function route() {
   if (!state.user && page !== 'login') { location.hash = '#/login'; return; }
   if (state.user && page === 'login') { location.hash = isTrainer() ? '#/resumo' : '#/home'; return; }
   renderChrome();
+  flushPendingSessions().catch(() => {});
   window.scrollTo(0,0);
   const pages = {
     login: renderLogin, resumo: renderResumo, alunos: renderAlunos, aluno: renderAluno,
@@ -361,12 +418,24 @@ function renderChangePassword(forced) {
 /* ---------------- RESUMO (personal) ---------------- */
 async function renderResumo() {
   if (!isTrainer()) { location.hash = '#/home'; return; }
-  view().innerHTML = `<h1>Resumo</h1><p class="muted">Carregando…</p>`;
+  view().innerHTML = `<div class="skel" style="height:96px;margin-bottom:14px"></div>
+  <div class="skel" style="height:64px;margin-bottom:14px"></div>
+  <div class="grid grid-3"><div class="skel" style="height:84px"></div><div class="skel" style="height:84px"></div><div class="skel" style="height:84px"></div></div>`;
   let ov = null;
   try { ov = await apiGet('/trainer/overview'); } catch(e) { handleApiError(e); ov = {}; }
   try { state.subscription = await apiGet('/subscription'); } catch(_) {}
+  let fin = null, ownerSubs = null;
+  try { fin = await apiGet('/finance'); } catch(_) {}
+  if (state.user.isOwner) { try { ownerSubs = await apiGet('/owner/subscriptions'); } catch(_) {} }
   const plan = (state.subscription && state.subscription.plan) || {};
   const trial = ov.trialDaysLeft ?? state.subscription?.trialDaysLeft;
+  /* Lista de atenção: o que precisa de ação hoje, num só lugar. */
+  const attention = [];
+  if ((ov.overdueCharges ?? 0) > 0) attention.push({ icon:'⚠️', cls:'red', t:`${ov.overdueCharges} cobrança(s) vencida(s)`, s:'Alguns alunos estão com pagamento atrasado.', href:'#/financeiro' });
+  if (state.user.isOwner && ownerSubs && (ownerSubs.pending||[]).length > 0) attention.push({ icon:'🔑', cls:'red', t:`${ownerSubs.pending.length} pedido(s) de plano aguardando`, s:'Confirme o Pix e libere o plano.', href:'#/assinaturas' });
+  if (trial != null && trial > 0 && trial <= 5) attention.push({ icon:'⏳', cls:'', t:`Seu teste grátis termina em ${trial} dia(s)`, s:'Escolha um plano para não perder o acesso.', href:'#/assinatura' });
+  if (ov.studentLimit && (ov.activeStudents ?? 0) >= ov.studentLimit) attention.push({ icon:'👥', cls:'', t:'Seu plano atingiu o limite de alunos', s:'Faça upgrade para cadastrar mais alunos.', href:'#/assinatura' });
+  if ((ov.activeStudents ?? 0) > 0 && (ov.workoutsThisWeek ?? 0) === 0) attention.push({ icon:'📉', cls:'', t:'Nenhum treino concluído nesta semana', s:'Confira se seus alunos estão treinando.', href:'#/alunos' });
   view().innerHTML = `
   <div class="hero-card"><h1>Olá, ${esc((state.user.name||'personal').split(' ')[0])} 👋</h1><p>${esc(state.user.gym||'TT Training')} · ${trial != null && trial > 0 ? `teste grátis com ${trial} dia(s) restante(s)` : 'sua plataforma de treinos'}</p></div>
   <div class="quick-grid">
@@ -376,6 +445,12 @@ async function renderResumo() {
     <a class="quick-card" href="#/financeiro"><span class="q-ico">💰</span><span><span class="q-t">Financeiro</span><br><span class="q-s">Cobranças e recebimentos</span></span></a>
   </div>
   ${state.user.isOwner ? `<a class="quick-card" href="#/assinaturas" style="margin-bottom:14px;border-color:rgba(245,158,11,.5)"><span class="q-ico">🔑</span><span><span class="q-t">Painel do dono — Assinaturas</span><br><span class="q-s">Liberar planos após confirmar o Pix</span></span></a>` : ''}
+  ${attention.length ? `<div class="card"><h3>👀 Precisa da sua atenção</h3>
+    ${attention.map(a => `<div class="attention-item ${a.cls}" onclick="location.hash='${a.href}'">
+      <div class="attention-ico">${a.icon}</div>
+      <div class="grow"><div class="t">${a.t}</div><div class="s">${a.s}</div></div>
+      <span class="muted">›</span></div>`).join('')}
+  </div>` : ''}
   ${trial != null && trial > 0 ? `<div class="card" style="border-color:var(--red)"><b class="red">🎁 Teste grátis: ${trial} dia(s) restante(s)</b><p class="small muted">Aproveite todos os recursos. Depois do teste, escolha um plano em Assinatura.</p></div>` : ''}
   ${(ov.activeStudents ?? 0) === 0 ? `<div class="card" style="border-color:var(--red)">
     <h3>🚀 Comece por aqui</h3>
@@ -387,12 +462,12 @@ async function renderResumo() {
     <div class="btn-row"><a class="btn btn-ghost" style="flex:1" href="#/modelos">Ver modelos prontos</a><a class="btn btn-ghost" style="flex:1" href="#/biblioteca">Ver 120 exercícios</a></div>
   </div>` : ''}
   <div class="grid grid-3">
-    <div class="card stat"><div class="num">${ov.activeStudents ?? '—'}</div><div class="lbl">Alunos ativos</div></div>
-    <div class="card stat"><div class="num">${ov.workoutsThisWeek ?? '—'}</div><div class="lbl">Treinos na semana</div></div>
-    <div class="card stat"><div class="num ok">${brl(ov.receivedCents)}</div><div class="lbl">Recebido</div></div>
-    <div class="card stat"><div class="num">${brl(ov.receivableCents)}</div><div class="lbl">A receber</div></div>
-    <div class="card stat"><div class="num ${ov.overdueCharges ? 'red' : ''}">${ov.overdueCharges ?? '—'}</div><div class="lbl">Cobranças vencidas</div></div>
-    <div class="card stat"><div class="num" style="font-size:20px">${esc(plan.name || ov.plan || 'Grátis')}</div><div class="lbl">Plano atual</div></div>
+    <div class="card stat stat-card"><div class="num">${ov.activeStudents ?? '—'}</div><div class="lbl">Alunos ativos</div></div>
+    <div class="card stat stat-card"><div class="num">${ov.workoutsThisWeek ?? '—'}</div><div class="lbl">Treinos na semana</div></div>
+    <div class="card stat stat-card"><div class="num ok">${brl(ov.receivedCents)}</div><div class="lbl">Recebido</div></div>
+    <div class="card stat stat-card"><div class="num">${brl(ov.receivableCents)}</div><div class="lbl">A receber</div></div>
+    <div class="card stat stat-card"><div class="num ${ov.overdueCharges ? 'red' : ''}">${ov.overdueCharges ?? '—'}</div><div class="lbl">Cobranças vencidas</div></div>
+    <div class="card stat stat-card"><div class="num" style="font-size:20px">${esc(plan.name || ov.plan || 'Grátis')}</div><div class="lbl">Plano atual</div></div>
   </div>
   <div class="btn-row">
     <a class="btn" href="#/alunos">Ver alunos</a>
@@ -556,10 +631,12 @@ async function renderBiblioteca() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Biblioteca</h1><p>${state.exercises.length} exercícios · vídeos com crédito do canal</p></div>
   ${isTrainer() ? '<button class="btn btn-sm" onclick="openCreateExercise()">+ Criar exercício</button>' : ''}</div>
+  <div class="sticky-tools">
   <input class="search" id="lib-search" type="search" placeholder="Buscar exercício ou canal…" value="${esc(libQuery)}">
   <div class="chips">
     <button class="chip ${!libGroup?'active':''}" onclick="setLibGroup('')">Todos</button>
     ${GROUPS.map(g => `<button class="chip ${libGroup===g?'active':''}" onclick="setLibGroup('${g}')">${g}</button>`).join('')}
+  </div>
   </div>
   ${list.length === 0 ? `<div class="empty"><div class="big">🔍</div><h3>Nenhum exercício encontrado</h3><p>Tente outro termo ou outro grupo muscular.</p></div>`
   : list.map(ex => `<div class="list-item" onclick="location.hash='#/exercicio/${ex.id}'">
@@ -632,9 +709,69 @@ window.openSwapVideo = function(id) {
 function newBuilder(studentId) {
   return { id: null, studentId: studentId || '', name: '', items: [] };
 }
+let bGroup = ''; // filtro de grupo muscular no montador
+
+/* HTML da lista de exercícios do treino em montagem (re-render parcial:
+   adicionar, mover ou remover não recarrega a tela inteira — a busca e a
+   rolagem ficam onde estavam, ao contrário do que acontece no Trainerize). */
+function builderItemsHtml() {
+  const b = state.builder;
+  const exById = Object.fromEntries(state.exercises.map(x => [String(x.id), x]));
+  return `
+  <h3 class="section-title">Exercícios do treino <span class="builder-count">(${b.items.length})</span></h3>
+  ${b.items.length === 0 ? '<div class="empty"><div class="big">🏋️</div><h3>Treino vazio</h3><p>Busque um exercício abaixo e toque em “Adicionar”.</p></div>' : ''}
+  <div id="builder-items">
+  ${b.items.map((it, i) => { const ex = exById[String(it.exerciseId)] || { name:'Exercício removido', group:'', channel:'' }; return `
+    <div class="builder-item" id="builder-item-${i}" data-idx="${i}" draggable="true">
+      <span class="drag-handle" title="Arrastar para reordenar">⠿</span>
+      <div class="grow">
+        <b>${i+1}. ${esc(ex.name)}</b> <span class="muted small">${esc(ex.group||'')} · ${esc(ex.channel||'')}</span>
+        <div class="mini">
+          <div><label>Séries</label><input type="number" min="1" max="10" value="${it.sets}" data-i="${i}" data-f="sets"></div>
+          <div><label>Reps</label><input type="number" min="1" max="100" value="${it.reps}" data-i="${i}" data-f="reps"></div>
+          <div><label>Descanso (s)</label><input type="number" min="0" max="600" step="15" value="${it.restSeconds}" data-i="${i}" data-f="restSeconds"></div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="icon-btn" title="Subir" onclick="moveBuilderItem(${i},-1)" ${i===0?'disabled':''}>↑</button>
+        <button class="icon-btn" title="Descer" onclick="moveBuilderItem(${i},1)" ${i===b.items.length-1?'disabled':''}>↓</button>
+        <button class="icon-btn" title="Remover" onclick="removeBuilderItem(${i})">✕</button>
+      </div>
+    </div>`; }).join('')}
+  </div>`;
+}
+function bindBuilderItems() {
+  document.querySelectorAll('#builder-items input').forEach(inp => inp.addEventListener('change', e => {
+    state.builder.items[+e.target.dataset.i][e.target.dataset.f] = Number(e.target.value) || 0;
+    saveBuilderDraft();
+  }));
+  /* Arrastar para reordenar (mouse/desktop). No toque continuam os botões ↑ ↓. */
+  let dragIdx = null;
+  document.querySelectorAll('#builder-items .builder-item').forEach(el => {
+    el.addEventListener('dragstart', () => { dragIdx = +el.dataset.idx; el.classList.add('dragging'); });
+    el.addEventListener('dragend', () => { dragIdx = null; document.querySelectorAll('.builder-item').forEach(x => x.classList.remove('dragging','drag-over')); });
+    el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('drag-over'); });
+    el.addEventListener('dragleave', () => el.classList.remove('drag-over'));
+    el.addEventListener('drop', e => {
+      e.preventDefault();
+      const to = +el.dataset.idx;
+      if (dragIdx == null || dragIdx === to) return;
+      const [moved] = state.builder.items.splice(dragIdx, 1);
+      state.builder.items.splice(to, 0, moved);
+      renderBuilderItems(); saveBuilderDraft();
+    });
+  });
+}
+function renderBuilderItems() {
+  const sec = $('#builder-section');
+  if (!sec) return;
+  sec.innerHTML = builderItemsHtml();
+  bindBuilderItems();
+}
 async function renderMontador(id) {
   if (!isTrainer()) { location.hash = '#/home'; return; }
   const params = state.query || new URLSearchParams();
+  let draftRestored = false;
   if (!state.builder || (id && state.builder.id !== id) || (!id && params.get('studentId') && state.builder.studentId !== params.get('studentId'))) {
     state.builder = newBuilder(params.get('studentId') || '');
     if (id) {
@@ -642,6 +779,14 @@ async function renderMontador(id) {
         const w = await apiGet('/workouts/' + id);
         state.builder = { id: w.id, studentId: w.studentId, name: w.name, items: (w.items||[]).map(it => ({ exerciseId: it.exerciseId, sets: it.sets, reps: it.reps, restSeconds: it.restSeconds })) };
       } catch(e) { handleApiError(e); }
+    } else if (!params.get('studentId')) {
+      // Treino em construção salvo no aparelho: restaura o rascunho em vez
+      // de começar do zero (o Tecnofit perde exercícios no meio da montagem).
+      const d = loadBuilderDraft();
+      if (d && Array.isArray(d.items) && d.items.length) {
+        state.builder = { id: null, studentId: d.studentId || '', name: d.name || '', items: d.items };
+        draftRestored = true;
+      }
     }
   }
   const addEx = params.get('addExercise');
@@ -662,63 +807,85 @@ async function renderMontador(id) {
     <label for="b-name">Nome do treino</label>
     <input id="b-name" placeholder="Ex.: Treino A — Peito e Tríceps" value="${esc(b.name)}">
   </div>
-  <h3 style="margin:16px 0 8px">Exercícios do treino (${b.items.length})</h3>
-  ${b.items.length === 0 ? '<div class="empty"><div class="big">🏋️</div><h3>Treino vazio</h3><p>Busque um exercício abaixo e toque em “Adicionar”.</p></div>' : ''}
-  <div id="builder-items">
-  ${b.items.map((it, i) => { const ex = exById[String(it.exerciseId)] || { name:'Exercício removido', group:'', channel:'' }; return `
-    <div class="builder-item">
-      <div class="grow">
-        <b>${i+1}. ${esc(ex.name)}</b> <span class="muted small">${esc(ex.group||'')} · ${esc(ex.channel||'')}</span>
-        <div class="mini">
-          <div><label>Séries</label><input type="number" min="1" max="10" value="${it.sets}" data-i="${i}" data-f="sets"></div>
-          <div><label>Reps</label><input type="number" min="1" max="100" value="${it.reps}" data-i="${i}" data-f="reps"></div>
-          <div><label>Descanso (s)</label><input type="number" min="0" max="600" step="15" value="${it.restSeconds}" data-i="${i}" data-f="restSeconds"></div>
-        </div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <button class="icon-btn" title="Subir" onclick="moveBuilderItem(${i},-1)" ${i===0?'disabled':''}>↑</button>
-        <button class="icon-btn" title="Descer" onclick="moveBuilderItem(${i},1)" ${i===b.items.length-1?'disabled':''}>↓</button>
-        <button class="icon-btn" title="Remover" onclick="removeBuilderItem(${i})">✕</button>
-      </div>
-    </div>`; }).join('')}
+  <div id="builder-section">${builderItemsHtml()}</div>
+  <h3 class="section-title">Adicionar exercício</h3>
+  <div class="sticky-tools">
+    <input class="search" id="b-search" type="search" placeholder="Buscar na biblioteca…" value="">
+    <div class="chips" id="b-chips">
+      <button class="chip ${!bGroup?'active':''}" data-group="">Todos</button>
+      ${GROUPS.map(g => `<button class="chip ${bGroup===g?'active':''}" data-group="${g}">${g}</button>`).join('')}
+    </div>
   </div>
-  <h3 style="margin:20px 0 8px">Adicionar exercício</h3>
-  <input class="search" id="b-search" type="search" placeholder="Buscar na biblioteca…" value="">
   <div id="b-results"></div>
   <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
     <button class="btn" style="flex:1" onclick="saveBuilder()">Salvar treino</button>
-    ${b.id ? `<button class="btn btn-ghost" onclick="duplicateWorkout('${b.id}')">Duplicar</button>` : ''}
-    <button class="btn btn-ghost" onclick="state.builder=null;location.hash='#/alunos'">Cancelar</button>
+    ${b.id ? `<button class="btn btn-ghost" onclick="duplicateWorkout('${b.id}')">Duplicar</button><button class="btn btn-ghost" onclick="openBulkAssign()">Aplicar a outros</button>` : ''}
+    <button class="btn btn-ghost" onclick="cancelBuilder()">Cancelar</button>
   </div>`;
-  $('#b-student').addEventListener('change', e => state.builder.studentId = e.target.value);
-  $('#b-name').addEventListener('input', e => state.builder.name = e.target.value);
-  document.querySelectorAll('#builder-items input').forEach(inp => inp.addEventListener('change', e => {
-    state.builder.items[+e.target.dataset.i][e.target.dataset.f] = Number(e.target.value) || 0;
-  }));
+  $('#b-student').addEventListener('change', e => { state.builder.studentId = e.target.value; saveBuilderDraft(); });
+  $('#b-name').addEventListener('input', e => { state.builder.name = e.target.value; saveBuilderDraft(); });
+  bindBuilderItems();
   const renderResults = q => {
     const qq = (q||'').toLowerCase();
-    const res = state.exercises.filter(ex => !qq || ex.name.toLowerCase().includes(qq) || (ex.channel||'').toLowerCase().includes(qq)).slice(0, 20);
+    const res = state.exercises.filter(ex =>
+      (!bGroup || ex.group === bGroup) &&
+      (!qq || ex.name.toLowerCase().includes(qq) || (ex.channel||'').toLowerCase().includes(qq))).slice(0, 20);
     $('#b-results').innerHTML = res.map(ex => `<div class="list-item" onclick="addBuilderExercise('${ex.id}')">
       <div class="grow"><div class="t">${esc(ex.name)}</div><div class="s">${esc(ex.group||'')} · ${esc(ex.channel||'')}</div></div>
       <span class="badge">+ Adicionar</span></div>`).join('') || '<p class="muted small">Nenhum exercício encontrado.</p>';
   };
+  window.setBuilderGroup = g => {
+    bGroup = g;
+    document.querySelectorAll('#b-chips .chip').forEach(c => c.classList.toggle('active', c.dataset.group === g));
+    renderResults(($('#b-search')||{}).value || '');
+  };
+  document.querySelectorAll('#b-chips .chip').forEach(c => c.addEventListener('click', () => window.setBuilderGroup(c.dataset.group)));
   renderResults('');
   $('#b-search').addEventListener('input', e => renderResults(e.target.value));
+  if (draftRestored) toast('Rascunho do treino restaurado. 💾');
 }
 window.addBuilderExercise = function(exId) {
   const ex = state.exercises.find(x => String(x.id) === String(exId));
   if (!ex) return;
   state.builder.items.push({ exerciseId: ex.id, sets: 3, reps: 10, restSeconds: 60 });
+  saveBuilderDraft();
+  renderBuilderItems();
   toast(ex.name + ' adicionado.');
-  renderMontador(state.builder.id);
+  const el = document.getElementById('builder-item-' + (state.builder.items.length - 1));
+  if (el) { el.classList.add('added-flash'); el.scrollIntoView({ behavior:'smooth', block:'nearest' }); }
 };
 window.moveBuilderItem = function(i, dir) {
   const items = state.builder.items, j = i + dir;
   if (j < 0 || j >= items.length) return;
   [items[i], items[j]] = [items[j], items[i]];
-  renderMontador(state.builder.id);
+  renderBuilderItems(); saveBuilderDraft();
 };
-window.removeBuilderItem = function(i) { state.builder.items.splice(i, 1); renderMontador(state.builder.id); };
+window.removeBuilderItem = function(i) { state.builder.items.splice(i, 1); renderBuilderItems(); saveBuilderDraft(); };
+window.cancelBuilder = function() { clearBuilderDraft(); state.builder = null; location.hash = '#/alunos'; };
+/* Aplicar o treino em montagem a outros alunos de uma vez (cópia para cada um). */
+window.openBulkAssign = function() {
+  const b = state.builder;
+  if (!b || !b.id) return;
+  const others = state.students.filter(s => s.active !== false && String(s.id) !== String(b.studentId));
+  openModal(`<h3>Aplicar treino a outros alunos</h3>
+  <p class="small muted">Uma cópia de “${esc(b.name)}” será criada para cada aluno selecionado.</p>
+  ${others.length === 0 ? '<p class="muted">Não há outros alunos ativos.</p>' : others.map(s => `<label class="check-toggle" style="margin:8px 0"><input type="checkbox" value="${s.id}" class="bulk-student"> ${esc(s.name)}</label>`).join('')}
+  <div class="btn-row"><button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Cancelar</button>
+  <button class="btn" style="flex:1" onclick="bulkAssignSubmit()" ${others.length?'':'disabled'}>Aplicar</button></div>`);
+};
+window.bulkAssignSubmit = async function() {
+  const ids = [...document.querySelectorAll('.bulk-student:checked')].map(el => el.value);
+  if (!ids.length) { toast('Selecione ao menos um aluno.', 'err'); return; }
+  const b = state.builder;
+  let ok = 0;
+  for (const sid of ids) {
+    try { await apiPost('/workouts', { studentId: sid, name: b.name, items: b.items }); ok++; }
+    catch(e) { /* segue para os demais; o erro aparece no final se nenhum der certo */ }
+  }
+  closeModal();
+  if (ok > 0) toast(`Treino aplicado a ${ok} aluno(s)!`);
+  else toast('Não foi possível aplicar o treino.', 'err');
+};
 window.saveBuilder = async function() {
   const b = state.builder;
   if (!b.studentId) { toast('Selecione o aluno do treino.', 'err'); return; }
@@ -728,6 +895,7 @@ window.saveBuilder = async function() {
   try {
     if (b.id) { await apiPut('/workouts/' + b.id, body); toast('Treino atualizado!'); }
     else { const w = await apiPost('/workouts', body); b.id = w.id; toast('Treino salvo!'); }
+    clearBuilderDraft();
     state.builder = null;
     location.hash = '#/aluno/' + b.studentId;
   } catch(e) { handleApiError(e); }
@@ -797,7 +965,9 @@ window.openApplyTemplate = function(tid, tname) {
 
 /* ---------------- HOME DO ALUNO ---------------- */
 async function renderHomeAluno() {
-  view().innerHTML = `<h1>Início</h1><p class="muted">Carregando…</p>`;
+  view().innerHTML = `<div class="skel" style="height:150px;margin-bottom:14px"></div>
+  <div class="skel" style="height:120px;margin-bottom:14px"></div>
+  <div class="grid grid-2"><div class="skel" style="height:84px"></div><div class="skel" style="height:84px"></div></div>`;
   let workouts = [], sessions = [], evo = null;
   const sid = state.user.id;
   try {
@@ -809,22 +979,30 @@ async function renderHomeAluno() {
   try { ck = await apiGet('/checkins?studentId=' + sid); } catch(_) {}
   const today = workouts[0];
   const records = evo && evo.maxLoadByExercise ? Object.entries(evo.maxLoadByExercise) : [];
+  const totalSets = today ? (today.items||[]).reduce((n, it) => n + (Number(it.sets)||0), 0) : 0;
+  const pendingSync = pendingSessionsCount();
+  const streak = ck ? ck.streak || 0 : 0;
+  const checkinDone = !!(ck && ck.today);
   view().innerHTML = `
-  <div class="page-head"><div><h1>Olá, ${esc((state.user.name||'').split(' ')[0])} 💪</h1><p>Vamos treinar hoje?</p></div></div>
-  ${today ? `<div class="card" style="border-color:var(--red)">
-      <div class="small muted">TREINO DO DIA</div>
+  ${pendingSync > 0 ? `<div class="offline-note">⏳ ${pendingSync} treino(s) concluído(s) sem internet — será(ão) enviado(s) ao seu personal quando a conexão voltar.</div>` : ''}
+  ${today ? `<div class="hero-workout">
+      <div class="hero-eyebrow">Treino de hoje</div>
       <h2>${esc(today.name)}</h2>
-      <p class="muted small">${(today.items||[]).length} exercícios</p>
-      <div class="btn-row"><a class="btn" href="#/execucao/${today.id}">▶ Começar treino</a></div>
-    </div>` : `<div class="empty"><div class="big">🏋️</div><h3>Nenhum treino por aqui ainda</h3><p>Seu personal ainda não montou um treino para você. Fale com ele!</p></div>`}
-  ${workouts.length > 1 ? `<h3 style="margin:16px 0 8px">Próximos treinos</h3>
+      <div class="hero-sub">${(today.items||[]).length} exercícios · ${totalSets} séries</div>
+      <div class="btn-row"><a class="btn btn-white btn-block" href="#/execucao/${today.id}">▶ Começar treino</a></div>
+      <div class="hero-meta">
+        <span class="pill">🔥 ${streak} dia(s) de sequência</span>
+        <span class="pill">${checkinDone ? '✅ Check-in de hoje feito' : '📝 Check-in de hoje pendente'}</span>
+      </div>
+    </div>` : `<div class="empty"><div class="big">🏋️</div><h3>Nenhum treino por aqui ainda</h3><p>Seu personal ainda não montou um treino para você. Fale com ele!</p><div class="btn-row" style="justify-content:center"><a class="btn" href="#/chat">💬 Falar com o personal</a></div></div>`}
+  ${workouts.length > 1 ? `<h3 class="section-title">Próximos treinos</h3>
     ${workouts.slice(1).map(w => `<div class="list-item" onclick="location.hash='#/execucao/${w.id}'">
       <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercícios</div></div><span class="muted">›</span></div>`).join('')}` : ''}
   ${checkinCard(ck)}
-  <h3 style="margin:16px 0 8px">Seu progresso</h3>
+  <h3 class="section-title">Seu progresso</h3>
   <div class="grid grid-2">
-    <div class="card stat"><div class="num">${sessions.length}</div><div class="lbl">Treinos concluídos</div></div>
-    <div class="card stat"><div class="num">${records.length}</div><div class="lbl">Recordes de carga</div></div>
+    <div class="card stat stat-card"><div class="num">${sessions.length}</div><div class="lbl">Treinos concluídos</div></div>
+    <div class="card stat stat-card"><div class="num">${records.length}</div><div class="lbl">Recordes de carga</div></div>
   </div>
   ${records.length ? `<div class="card">${records.slice(0,5).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(String(v))} kg</b></div>`).join('')}
     <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/evolucao">Ver evolução completa</a></div></div>` : ''}`;
@@ -858,6 +1036,16 @@ async function renderExecucao(workoutId) {
     workoutId: w.id, studentId: w.studentId || state.user.id,
     items: (w.items||[]).map(it => ({ ...it, sets: Array.from({length: it.sets||3}, () => ({ reps: it.reps, loadKg: '', done: false })) })),
   };
+  // Rascunho salvo no aparelho: se o aluno saiu no meio do treino (ou ficou
+  // sem internet), as séries já feitas voltam marcadas — nada se perde.
+  const draft = loadExecDraft(w.id);
+  if (draft && Array.isArray(draft.items) && draft.items.length === state.exec.items.length) {
+    state.exec.items.forEach((it, i) => {
+      const d = draft.items[i];
+      if (!d || !Array.isArray(d.sets)) return;
+      it.sets.forEach((s, j) => { const ds = d.sets[j]; if (ds) { s.reps = ds.reps; s.loadKg = ds.loadKg; s.done = !!ds.done; } });
+    });
+  }
   const totalSets = state.exec.items.reduce((n,i)=>n+i.sets.length,0);
   view().innerHTML = `
   <a href="#/home" class="small">‹ Voltar</a>
@@ -873,11 +1061,11 @@ async function renderExecucao(workoutId) {
       <h3>${i+1}. ${esc(ex.name)}</h3>
       <p class="small muted">${esc(ex.group||'')} · ${esc(ex.type||'')} · Vídeo: ${esc(ex.channel||'—')}</p>
       ${embed ? `<div class="video-wrap"><iframe src="${embed}" title="${esc(ex.videoTitle||ex.name)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>` : ''}
-      ${it.sets.map((s, j) => `<div class="set-row" id="set-${i}-${j}">
+      ${it.sets.map((s, j) => `<div class="set-row${s.done ? ' set-done' : ''}" id="set-${i}-${j}">
           <span class="set-label">Série ${j+1}</span>
           <input type="number" min="0" placeholder="reps" value="${s.reps}" onchange="updateExecSet(${i},${j},'reps',this.value)">
           <input type="number" min="0" step="0.5" placeholder="carga (kg)" value="${s.loadKg}" onchange="updateExecSet(${i},${j},'loadKg',this.value)">
-          <button class="btn btn-sm" style="min-width:86px" onclick="toggleExecSet(${i},${j})">Concluir</button>
+          <button class="btn btn-sm${s.done ? ' btn-ok' : ''}" style="min-width:86px" onclick="toggleExecSet(${i},${j})">${s.done ? 'Feita ✓' : 'Concluir'}</button>
         </div>`).join('')}
       <div class="timer-box">
         <div class="timer" id="timer-${i}">--:--</div>
@@ -893,9 +1081,12 @@ async function renderExecucao(workoutId) {
   <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
     <button class="btn btn-block" onclick="finishSession()">✅ Finalizar treino</button>
   </div>`;
+  updateExecProgress();
+  resumeTimer();
 }
 window.updateExecSet = function(i, j, field, value) {
   state.exec.items[i].sets[j][field] = field === 'loadKg' ? value : Number(value);
+  saveExecDraft();
 };
 window.toggleExecSet = function(i, j) {
   const s = state.exec.items[i].sets[j];
@@ -906,6 +1097,7 @@ window.toggleExecSet = function(i, j) {
   btn.textContent = s.done ? 'Feita ✓' : 'Concluir';
   btn.classList.toggle('btn-ok', s.done);
   updateExecProgress();
+  saveExecDraft();
   if (s.done) {
     const next = state.exec.items[i].sets[j+1];
     if (next) document.getElementById(`set-${i}-${j+1}`)?.scrollIntoView({ behavior:'smooth', block:'center' });
@@ -934,8 +1126,12 @@ window.startRest = function(seconds, itemIdx) {
   stopRest();
   const el = document.getElementById('timer-' + itemIdx);
   if (!el) return;
-  let left = seconds;
+  // Guarda o instante de término (relógio), não um contador em memória:
+  // trocar de app, bloquear a tela ou perder a internet não para o descanso.
+  const endAt = Date.now() + seconds * 1000;
+  persistTimer(endAt, itemIdx, state.exec ? state.exec.workoutId : null, seconds);
   const tick = () => {
+    const left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
     const m = Math.floor(left/60), s = left%60;
     el.textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
     if (left <= 0) {
@@ -945,14 +1141,26 @@ window.startRest = function(seconds, itemIdx) {
       el.textContent = '--:--';
       return;
     }
-    left--;
   };
   tick();
   state.timer = { interval: setInterval(tick, 1000) };
 };
+/* Ao voltar para a tela de execução, retoma um descanso que estava correndo. */
+function resumeTimer() {
+  const t = readPersistedTimer();
+  if (!t || !state.exec || String(t.workoutId) !== String(state.exec.workoutId)) return;
+  const left = Math.ceil((t.endAt - Date.now()) / 1000);
+  if (left <= 0) {
+    clearPersistedTimer();
+    toast('Seu descanso terminou enquanto você estava fora. 💪');
+    return;
+  }
+  window.startRest(left, t.itemIdx);
+}
 window.stopRest = function() {
   if (state.timer && state.timer.interval) clearInterval(state.timer.interval);
   state.timer = null;
+  clearPersistedTimer();
 };
 window.finishSession = async function() {
   const logs = [];
@@ -960,12 +1168,24 @@ window.finishSession = async function() {
     if (s.done) logs.push({ exerciseId: it.exerciseId, setNumber: j+1, reps: Number(s.reps)||0, loadKg: Number(s.loadKg)||0 });
   }));
   if (!logs.length) { toast('Marque ao menos uma série como concluída.', 'err'); return; }
+  const payload = { workoutId: state.exec.workoutId, logs };
   try {
-    await apiPost('/sessions', { workoutId: state.exec.workoutId, logs });
+    await apiPost('/sessions', payload);
     stopRest();
+    clearExecDraft(state.exec.workoutId);
     toast('Treino finalizado! Parabéns! 🎉');
     location.hash = isTrainer() ? '#/resumo' : '#/home';
-  } catch(e) { handleApiError(e); }
+  } catch(e) {
+    // Sem internet (ou servidor fora): o treino fica guardado no aparelho e
+    // é enviado sozinho quando a conexão voltar — nada se perde.
+    if (!e.status || e.status >= 500) {
+      queuePendingSession(payload);
+      stopRest();
+      clearExecDraft(state.exec.workoutId);
+      toast('Sem conexão — treino salvo no aparelho e será enviado quando a internet voltar.', 'err');
+      location.hash = isTrainer() ? '#/resumo' : '#/home';
+    } else { handleApiError(e); }
+  }
 };
 
 /* ---------------- EVOLUÇÃO ---------------- */
@@ -1057,9 +1277,9 @@ async function renderFinanceiro() {
   <div class="page-head"><div><h1>Financeiro</h1><p>Recebimentos e cobranças dos seus alunos.</p></div>
   <button class="btn btn-sm" onclick="openNewCharge()">+ Nova cobrança</button></div>
   <div class="grid grid-3">
-    <div class="card stat"><div class="num ok">${brl(t.receivedCents ?? t.received ?? 0)}</div><div class="lbl">Recebido</div></div>
-    <div class="card stat"><div class="num">${brl(t.receivableCents ?? t.receivable ?? 0)}</div><div class="lbl">A receber</div></div>
-    <div class="card stat"><div class="num ${t.overdueCents ? 'red' : ''}">${brl(t.overdueCents ?? t.overdue ?? 0)}</div><div class="lbl">Vencido</div></div>
+    <div class="card stat stat-card"><div class="num ok">${brl(t.receivedCents ?? t.received ?? 0)}</div><div class="lbl">Recebido</div></div>
+    <div class="card stat stat-card"><div class="num">${brl(t.receivableCents ?? t.receivable ?? 0)}</div><div class="lbl">A receber</div></div>
+    <div class="card stat stat-card"><div class="num ${t.overdueCents ? 'red' : ''}">${brl(t.overdueCents ?? t.overdue ?? 0)}</div><div class="lbl">Vencido</div></div>
   </div>
   <p class="small muted">Taxas repassadas ao aluno na cobrança: Pix 1% + R$ 1,99 · cartão 4,99% + R$ 1,99.</p>
   <h3 style="margin:16px 0 8px">Cobranças</h3>
@@ -1121,6 +1341,10 @@ async function renderAssinatura() {
   const daysLeft = sub?.trialDaysLeft ?? sub?.trialUntil ? Math.max(0, Math.ceil((new Date(sub.trialUntil) - Date.now())/86400000)) : null;
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
+  <div class="card transparency">
+    <h3>💎 Preço fechado, sem surpresa</h3>
+    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão, sem adicional por recurso e sem cobrança escondida. Todos os planos incluem biblioteca, montador, modelos, chat, check-in, assistente de IA e financeiro — o que muda é o limite de alunos.</p>
+  </div>
   <div class="card">
     <div class="kv"><span>Plano atual</span><b>${esc(sub?.plan?.name || sub?.plan || 'Grátis')}</b></div>
     <div class="kv"><span>Status</span><b>${esc(statusLabel)}</b></div>
@@ -1242,10 +1466,10 @@ async function renderAcademia() {
     view().innerHTML = `
     <div class="page-head"><div><h1>Academia</h1><p>Sua equipe de personais em um só lugar.</p></div></div>
     <div class="grid grid-3">
-      <div class="card stat"><div class="num">${totals.personals}</div><div class="lbl">Personais na equipe</div></div>
-      <div class="card stat"><div class="num">${totals.activeStudents}</div><div class="lbl">Alunos ativos na equipe</div></div>
-      <div class="card stat"><div class="num ok">${brl(totals.receivedCents)}</div><div class="lbl">Recebido pela equipe</div></div>
-      <div class="card stat"><div class="num">${brl(totals.receivableCents)}</div><div class="lbl">A receber pela equipe</div></div>
+      <div class="card stat stat-card"><div class="num">${totals.personals}</div><div class="lbl">Personais na equipe</div></div>
+      <div class="card stat stat-card"><div class="num">${totals.activeStudents}</div><div class="lbl">Alunos ativos na equipe</div></div>
+      <div class="card stat stat-card"><div class="num ok">${brl(totals.receivedCents)}</div><div class="lbl">Recebido pela equipe</div></div>
+      <div class="card stat stat-card"><div class="num">${brl(totals.receivableCents)}</div><div class="lbl">A receber pela equipe</div></div>
     </div>
     ${linkForm}
     <h3 style="margin:16px 0 8px">Personais (${members.length})</h3>
@@ -1468,4 +1692,5 @@ async function renderAssistente() {
 }
 
 /* ---------------- init ---------------- */
+window.addEventListener('online', () => flushPendingSessions().catch(() => {}));
 route();
