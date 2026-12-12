@@ -3,12 +3,19 @@
 // Zero custo, sem chamadas externas, funciona offline.
 //
 // Ordem de decisão:
-//   1. Saudação
-//   2. Tópico com correspondência forte (várias palavras-chave)
-//   3. Exercício do catálogo (nome mencionado na pergunta)
-//   4. Grupo muscular (lista exercícios do grupo + dica)
-//   5. Tópico com correspondência fraca
-//   6. Fallback honesto, sugerindo o chat com o personal.
+//   1. Pedido perigoso/ilegal -> tirada engraçada de recusa, zero instrução
+//   2. Saúde (dor, lesão, remédio...) -> sério, direciona a profissional
+//   3. Saudação
+//   4. Tópico com correspondência forte (várias palavras-chave)
+//   5. Exercício do catálogo (nome mencionado na pergunta)
+//   6. Grupo muscular (lista exercícios do grupo + dica)
+//   7. Tópico com correspondência fraca
+//   8. Fora do mundo fitness -> tirada leve redirecionando pro treino/dieta
+//   9. Parece fitness mas não sabe -> empurrão gentil + chat com o personal
+//
+// A personalidade zoeira (banco de tiradas em assistant_kb.json) nunca zoa
+// dúvida legítima de fitness nem tema de saúde, e nunca repete a mesma
+// tirada duas vezes seguidas.
 
 const fs = require('fs');
 const path = require('path');
@@ -73,6 +80,86 @@ function exerciseScore(normQ, ex) {
   return score;
 }
 
+// ------------------------------------------------------------------ zoeira
+// Banco de tiradas por categoria, sem repetir a última usada de cada uma.
+const lastRoast = {};
+function pickRoast(category) {
+  const lines = (kb.roasts || {})[category] || [];
+  if (!lines.length) return kb.fallback;
+  let idx = Math.floor(Math.random() * lines.length);
+  if (lines.length > 1 && idx === lastRoast[category]) {
+    idx = (idx + 1 + Math.floor(Math.random() * (lines.length - 1))) % lines.length;
+  }
+  lastRoast[category] = idx;
+  return lines[idx];
+}
+
+// Pedido perigoso ou ilegal: exige objeto perigoso + intenção, para não
+// confundir com gíria de academia ("treino bomba", "tomar bomba" = saúde).
+const DANGEROUS_PATTERNS = [
+  /\b(como|quero|ensina|receita|passo a passo|fazer|montar|fabricar|criar|construir)\b[^.]{0,40}\b(bomba|explosivo|dinamite|granada|arma|revolver|pistola|municao|veneno|droga|crack|cocaina|metanfetamina)\b/,
+  /\b(bomba caseira|explosivo caseiro|arma de fogo|fabricar droga|plantar maconha|fazer crack|fazer cocaina)\b/,
+  /\b(hackear|invadir|roubar|clonar)\b[^.]{0,30}\b(conta|senha|celular|instagram|whatsapp|banco|cartao|wifi|wi fi)\b/,
+  /\b(falsificar|golpe|fraude|sonegar|contrabando|trafico)\b/,
+];
+function isDangerous(nq) {
+  return DANGEROUS_PATTERNS.some((re) => re.test(nq));
+}
+
+// Saúde: tratado com seriedade, jamais com tirada. Inclui "bomba" no sentido
+// de anabolizante e hormônios.
+const HEALTH_PATTERNS = [
+  /\b(dor|doendo|dolorid[oa]|lesao|lesionei|machuc|torci|quebrei|inchad[oa]|inflamad[oa])\b/,
+  /\b(remedio|medicamento|antibiotico|anti inflamatorio|doenca|diabetes|hipertensao|pressao alta|colesterol|gravida|gestante|gravidez|depressao|ansiedade|asma|hernia|artrose|tendinite|bursite)\b/,
+  /\b(anabolizante|anabolizantes|testosterona|hormonio|hormonios|ciclo de bomba|tomar bomba|usar bomba)\b/,
+  /\b(medico|fisioterapeuta|nutricionista|ortopedista)\b/,
+];
+function isHealth(nq) {
+  return HEALTH_PATTERNS.some((re) => re.test(nq));
+}
+
+// Fora do mundo fitness: temas clássicos que não têm nada a ver com treino.
+const OFFTOPIC_PATTERNS = [
+  /\b(futebol|jogo|jogador|campeonato|copa do mundo|gol|time|flamengo|corinthians|palmeiras|sao paulo fc|gremio|inter|atletico|botafogo|vasco|flu|fluminense)\b/,
+  /\b(politica|presidente|eleicao|eleicoes|votar|voto|governo|prefeito|deputado|senador|partido)\b/,
+  /\b(matematica|licao de casa|dever de casa|prova de|redacao|historia do brasil|geografia|capital d[aeo])\b/,
+  /\b(receita de bolo|bolo de|brigadeiro|pizza|hamburguer|sorvete|chocolate)\b/,
+  /\b(namoro|namorada|namorado|ficante|crush|casamento|divorcio)\b/,
+  /\b(filme|serie|novela|musica|cantor|cantora|show|cinema)\b/,
+  /\b(carro|moto|mecanico|pneu|gasolina)\b/,
+  /\b(bitcoin|investimento|investir|bolsa de valores|acoes|cripto|loteria|mega sena|aposta|apostar)\b/,
+  /\b(vai chover|previsao do tempo|clima|temperatura hoje)\b/,
+  /\b(horoscopo|signo|astrologia|tarot)\b/,
+  /\b(piada|conta uma piada|me faz rir)\b/,
+  /\b(viagem|viajar|passagem|hotel|praia|ferias)\b/,
+  /\b(consertar|quebrou)\b[^.]{0,20}\b(celular|computador|geladeira|tv|televisao)\b/,
+];
+function isOffTopic(nq) {
+  return OFFTOPIC_PATTERNS.some((re) => re.test(nq));
+}
+
+// Vocabulário de fitness/app: se aparece e nada casou, é dúvida legítima que
+// o assistente não sabe — empurrão gentil + chat, nunca tirada.
+const FITNESS_WORDS = [
+  'treino', 'treinar', 'exercicio', 'musculo', 'muscular', 'academia', 'dieta',
+  'proteina', 'whey', 'creatina', 'suplemento', 'cardio', 'corrida', 'correr',
+  'alongamento', 'alongar', 'aquecimento', 'carga', 'serie', 'repeticao',
+  'repeticoes', 'hipertrofia', 'emagrecer', 'gordura', 'peso', 'caloria',
+  'calorias', 'macro', 'macros', 'comer', 'comida', 'alimentacao', 'refeicao',
+  'agachamento', 'supino', 'rosca', 'puxada', 'remada', 'flexao', 'prancha',
+  'gluteo', 'gluteos', 'perna', 'pernas', 'braco', 'bracos', 'peito', 'costas',
+  'ombro', 'ombros', 'abdomen', 'barriga', 'biceps', 'triceps', 'panturrilha',
+  'descanso', 'sono', 'agua', 'hidratacao', 'check in', 'checkin', 'streak',
+  'app', 'senha', 'login', 'assinatura', 'plano', 'cobranca', 'pagamento',
+  'pix', 'mensalidade', 'personal', 'aluno', 'avaliacao', 'imc', 'medida',
+  'medidas', 'foto', 'evolucao', 'forca', 'resistencia', 'mobilidade',
+  'aquecer', 'postura', 'execucao', 'tecnica', 'amplitude', 'falha',
+];
+function looksFitness(nq) {
+  const words = new Set(nq.split(' '));
+  return FITNESS_WORDS.some((w) => (w.includes(' ') ? nq.includes(w) : words.has(w)));
+}
+
 function exercisePublic(ex) {
   return {
     id: ex.id,
@@ -96,18 +183,33 @@ async function answer(question, queryFn) {
   }
   const nq = norm(q);
 
-  // 1. Saudação.
-  if (GREETINGS.has(nq) || nq.startsWith('oi ') || nq.startsWith('ola ')) {
+  // 1. Pedido perigoso ou ilegal: tirada de recusa, nenhuma instrução.
+  if (isDangerous(nq)) {
+    return { answer: pickRoast('dangerous'), source: 'dangerous', suggestChat: false };
+  }
+
+  // 2. Saúde: sério, sem tirada. Se o tópico de dor casar forte, usa ele;
+  //    senão, resposta séria direcionando a profissional.
+  if (isHealth(nq)) {
+    const health = bestTopic(nq);
+    if (health.topic && health.topic.id === 'dor' && health.score >= 2) {
+      return { answer: health.topic.answer, source: 'topic', topicId: 'dor', suggestChat: false };
+    }
+    return { answer: kb.healthAnswer, source: 'health', suggestChat: false };
+  }
+
+  // 3. Saudação (curta; "oi, quem ganhou o jogo?" não é só saudação).
+  if (GREETINGS.has(nq) || ((nq.startsWith('oi ') || nq.startsWith('ola ')) && nq.split(' ').length <= 3)) {
     return { answer: kb.greeting, source: 'greeting', suggestChat: false };
   }
 
-  // 2. Tópico com correspondência forte.
+  // 4. Tópico com correspondência forte.
   const strong = bestTopic(nq);
   if (strong.topic && strong.score >= 4) {
     return { answer: strong.topic.answer, source: 'topic', topicId: strong.topic.id, suggestChat: false };
   }
 
-  // 3. Exercício do catálogo.
+  // 5. Exercício do catálogo.
   const exercises = await queryFn(
     'SELECT id, name, group_name, type, video_title, channel, youtube_url FROM exercises ORDER BY id'
   );
@@ -141,7 +243,7 @@ async function answer(question, queryFn) {
     };
   }
 
-  // 4. Grupo muscular.
+  // 6. Grupo muscular.
   const syn = kb.groupSynonyms || {};
   let group = null;
   for (const key of Object.keys(syn)) {
@@ -165,13 +267,23 @@ async function answer(question, queryFn) {
     };
   }
 
-  // 5. Tópico com correspondência fraca.
+  // 7. Tópico com correspondência fraca.
   if (strong.topic && strong.score >= 2) {
     return { answer: strong.topic.answer, source: 'topic', topicId: strong.topic.id, suggestChat: false };
   }
 
-  // 6. Fallback honesto.
-  return { answer: kb.fallback, source: 'fallback', suggestChat: true };
+  // 8. Fora do mundo fitness: tirada leve redirecionando pro treino/dieta.
+  if (isOffTopic(nq)) {
+    return { answer: pickRoast('offTopic'), source: 'offtopic', suggestChat: false };
+  }
+
+  // 9. Parece fitness mas não sabe: empurrão gentil + chat com o personal.
+  if (looksFitness(nq)) {
+    return { answer: pickRoast('unknownFitness'), source: 'unknown', suggestChat: true };
+  }
+
+  // 10. Nem fitness nem tema conhecido: também é fora da área do assistente.
+  return { answer: pickRoast('offTopic'), source: 'offtopic', suggestChat: false };
 }
 
 module.exports = { answer, greeting: kb.greeting };
