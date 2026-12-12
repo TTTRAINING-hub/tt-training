@@ -22,7 +22,7 @@ deploy/
     ├── .env.example     # variáveis de ambiente (PORT, DATABASE_URL, SESSION_SECRET, OWNER_PIX_KEY)
     ├── README.md        # como rodar local
     └── data/
-        ├── exercises.json   # 120 exercícios reais (do catálogo da Fase 0)
+        ├── exercises.json   # 504 exercícios reais (do catálogo da Fase 0)
         └── templates.json   # 5 modelos de treino (13 treinos, 87 itens)
 ```
 
@@ -43,7 +43,7 @@ Supabase (banco grátis) → Render (serviço grátis). Custo para ir ao ar: **R
 ## O que o app faz
 
 Login de personal e aluno (senha temporária + troca obrigatória), resumo do
-personal, alunos, biblioteca de 120 exercícios com vídeo do YouTube, ficha
+personal, alunos, biblioteca de 504 exercícios com vídeo do YouTube, ficha
 do exercício com troca de vídeo pelo personal, montador de treinos, 5 modelos
 prontos aplicáveis em um clique, execução de treino com timer de descanso,
 evolução e avaliações, financeiro com cobranças Pix/cartão, trava de planos
