@@ -16,6 +16,7 @@ const {
 const { PLANS, PLAN_LIST, FEES, feeForMethod, getEntitlement } = require('./plans');
 const assistant = require('./assistant');
 const aiWorkout = require('./ai_workout');
+const aiDiet = require('./ai_diet');
 const diet = require('./diet');
 
 const router = express.Router();
@@ -1219,6 +1220,26 @@ router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) =
       [req.auth.userId]
     );
     const result = aiWorkout.generate(input, exercises);
+    return res.json({ ...result, studentId: student.id, studentName: student.name });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- IA que monta a dieta
+// POST /api/ai/diet — gera o plano alimentar (sem salvar) para um aluno do
+// personal. O personal revisa/ajusta e salva com POST /api/diet/plans,
+// atribuindo com POST /api/diet/assign. Nada vai pro aluno sem aprovação.
+router.post('/ai/diet', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId, goal, sex, weightKg, heightCm, age, activity, mealsPerDay, restrictions, avoidFoods } = req.body || {};
+    if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const input = { goal, sex, weightKg, heightCm, age, activity, mealsPerDay, restrictions, avoidFoods };
+    const erro = aiDiet.validateInput(input);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const result = aiDiet.generate(input);
     return res.json({ ...result, studentId: student.id, studentName: student.name });
   } catch (err) {
     return next(err);
