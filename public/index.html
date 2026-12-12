@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=6">
+<link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
 <div id="app">
@@ -21,22 +21,24 @@
     <div class="side-brand">
       <img src="logo.webp" alt="TT Training" class="side-logo">
       <div>
-        <div class="side-name">TT TRAINING</div>
+        <div class="side-name">TT <span>TRAINING</span></div>
         <div class="side-sub" id="side-user">Personal Trainer</div>
       </div>
     </div>
     <nav id="side-nav" class="side-nav"></nav>
-    <button id="side-logout" class="btn btn-ghost btn-block">Sair</button>
+    <button id="side-logout" class="btn btn-ghost btn-block"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="m10 16.5-4.5-4.5L10 7.5"/><path d="M5.5 12H15"/></svg> Sair</button>
   </aside>
 
   <div class="main">
     <header id="topbar" class="topbar hidden">
-      <img src="logo.webp" alt="TT Training" class="top-logo">
-      <span class="top-title">TT TRAINING</span>
+      <div class="brand">
+        <img src="logo.webp" alt="TT Training" class="top-logo">
+        <span class="wordmark">TT <span>TRAINING</span></span>
+      </div>
       <span class="top-spacer"></span>
-      <span id="top-plan" class="badge badge-plan hidden"></span>
-      <a id="top-owner" href="#/assinaturas" class="badge badge-owner hidden">👑 Painel do dono</a>
-      <button id="top-logout" class="btn btn-ghost btn-sm">Sair</button>
+      <span id="top-plan" class="badge-plan hidden"></span>
+      <a id="top-owner" href="#/assinaturas" class="owner-btn hidden" aria-label="Painel do dono"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 18.5h17"/><path d="M4.5 18 3 7.8l5.6 4.2L12 5l3.4 7 5.6-4.2L19.5 18z"/></svg><span>Dono</span></a>
+      <button id="top-logout" class="icon-btn-ghost" aria-label="Sair" title="Sair"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="m10 16.5-4.5-4.5L10 7.5"/><path d="M5.5 12H15"/></svg></button>
     </header>
     <main id="view" class="view"></main>
   </div>
@@ -48,6 +50,6 @@
 
 <div id="modal-root"></div>
 
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
