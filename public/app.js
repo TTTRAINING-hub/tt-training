@@ -24,6 +24,61 @@ const state = {
   timer: null,           // {left, total, interval}
 };
 
+
+/* ---------------- ícones SVG (linha, traço consistente) ----------------
+   Emoji não é ícone de interface: toda a UI usa este conjunto. */
+const ICON_PATHS = {
+  home:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9v11.5h13V9"/><path d="M9.8 20.5v-5.8h4.4v5.8"/>',
+  users:'<circle cx="9" cy="8" r="3.6"/><path d="M2.8 20c.8-3.3 3.3-5.2 6.2-5.2s5.4 1.9 6.2 5.2"/><path d="M15.8 4.9a3.6 3.6 0 0 1 0 6.4"/><path d="M17.6 15.2c1.9.7 3.2 2.3 3.7 4.8"/>',
+  chat:'<path d="M20.5 11.8a8.4 8.4 0 0 1-12.2 7.4L3.5 20.7l1.6-4.6a8.4 8.4 0 1 1 15.4-4.3z"/>',
+  bot:'<rect x="4" y="8.5" width="16" height="11.5" rx="3.5"/><path d="M12 8.5V4.8"/><circle cx="12" cy="3.4" r="1.1"/><path d="M8.8 13.4h.01M15.2 13.4h.01" stroke-width="2.6"/><path d="M9.4 16.8h5.2"/>',
+  dumbbell:'<path d="M6.8 6.8v10.4M3.8 9.3v5.4M17.2 6.8v10.4M20.2 9.3v5.4M6.8 12h10.4"/>',
+  clipboard:'<rect x="5.8" y="4.5" width="12.4" height="16.5" rx="2.4"/><path d="M9.2 4.8a2.9 2.9 0 0 1 5.6 0"/><path d="M9.4 11.2h5.2M9.4 15h5.2"/>',
+  zap:'<path d="M13.2 2.5 4.4 13.8h5.9l-1.1 7.7 8.9-11.3h-5.9l1-7.7z"/>',
+  sparkles:'<path d="M11.5 3.5 13.2 8.6l5.1 1.7-5.1 1.7-1.7 5.1-1.7-5.1-5.1-1.7 5.1-1.7 1.7-5.1z"/><path d="M18.6 14.8l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z"/>',
+  utensils:'<path d="M6.5 2.8v6.4M4 2.8v3.7a2.5 2.5 0 0 0 5 0V2.8M6.5 9.2v12"/><path d="M17.5 2.8c1.7 2.6 1.7 6.4 0 9.2v9M17.5 2.8V21"/>',
+  wallet:'<circle cx="12" cy="12" r="8.8"/><path d="M12 6.2v11.6"/><path d="M14.9 8.7c-.5-.9-1.6-1.4-2.9-1.4-1.6 0-2.9.9-2.9 2.1 0 2.9 5.8 1.6 5.8 4 0 1.2-1.3 2.2-2.9 2.2-1.3 0-2.5-.6-3-1.6"/>',
+  building:'<rect x="5.5" y="3" width="13" height="18" rx="1.5"/><path d="M9.2 7h.01M12 7h.01M14.8 7h.01M9.2 10.6h.01M12 10.6h.01M14.8 10.6h.01" stroke-width="2.4"/><path d="M10 21v-4.2h4V21"/>',
+  star:'<path d="m12 3.4 2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.8-5.3 2.8 1.1-5.9L3.5 9.6l5.9-.8L12 3.4z"/>',
+  key:'<circle cx="8" cy="15.5" r="4.6"/><path d="m11.3 12.2 8.4-8.4M16.4 6.9l2.9 2.9M13.7 9.6l2.3 2.3"/>',
+  chart:'<path d="M3.5 3.8v16.7h17"/><path d="M8 16.8v-5M12.4 16.8V8.2M16.8 16.8v-8.4"/>',
+  clipboardCheck:'<rect x="5.8" y="4.5" width="12.4" height="16.5" rx="2.4"/><path d="M9.2 4.8a2.9 2.9 0 0 1 5.6 0"/><path d="m9.3 14.2 2 2 3.6-4.2"/>',
+  crown:'<path d="M3.5 18.5h17"/><path d="M4.5 18 3 7.8l5.6 4.2L12 5l3.4 7 5.6-4.2L19.5 18z"/>',
+  play:'<path d="M7.5 4.8v14.4L19 12 7.5 4.8z" fill="currentColor" stroke="none"/>',
+  check:'<path d="M20 6.5 9.5 17 4 11.5"/>',
+  checkCircle:'<circle cx="12" cy="12" r="8.8"/><path d="m8.4 12.4 2.5 2.5 4.8-5.3"/>',
+  x:'<path d="M6 6l12 12M18 6 6 18"/>',
+  swap:'<path d="m16.8 3.2 3.7 3.7-3.7 3.7M20.5 6.9H8.5M7.2 20.8l-3.7-3.7 3.7-3.7M3.5 17.1h12"/>',
+  flame:'<path d="M12 21.6c4 0 6.9-2.7 6.9-6.6 0-2.9-1.7-5-3.3-6.8C14.2 6.6 13 5 12.6 2.6c-2.8 1.9-4.5 4.3-4.5 7.1 0 .7.1 1.3.3 1.9-.7-.6-1.3-1.4-1.7-2.3C5.6 11 5.1 13 5.1 15c0 3.9 2.9 6.6 6.9 6.6z"/>',
+  search:'<circle cx="11" cy="11" r="6.8"/><path d="m20.5 20.5-4.7-4.7"/>',
+  alert:'<path d="M12 3.8 21.5 20h-19L12 3.8z"/><path d="M12 10v4.2M12 17.2h.01" stroke-width="2.4"/>',
+  clock:'<circle cx="12" cy="12" r="8.8"/><path d="M12 7.2V12l3.2 2"/>',
+  trendingDown:'<path d="m3.5 7.5 5.6 5.6 3.8-3.8 7.6 7.6"/><path d="M20.5 11.2v5.7h-5.7"/>',
+  eye:'<path d="M2.8 12S6 5.4 12 5.4 21.2 12 21.2 12 18 18.6 12 18.6 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="3.2"/>',
+  gift:'<rect x="3.8" y="8" width="16.4" height="4" rx="1"/><path d="M5.5 12v8.2h13V12M12 8v12.2"/><path d="M12 8a2.6 2.6 0 1 1 2.6-2.6C14.6 7 12 8 12 8zM12 8a2.6 2.6 0 1 0-2.6-2.6C9.4 7 12 8 12 8z"/>',
+  rocket:'<path d="M12 15.5c4.8-1.6 7.3-6 7.6-12.2C13.4 3.6 9 6.1 7.4 10.9L4.2 14l3.3.4.4 3.3 3.1-3.2z"/><circle cx="13.8" cy="8.2" r="1.9"/><path d="M5.6 15.4c-1 .4-1.9 1.6-2.1 3.6 2-.2 3.2-1.1 3.6-2.1"/>',
+  download:'<path d="M12 3.5v11M7.4 10.4 12 15l4.6-4.6"/><path d="M4 17.5V19a1.8 1.8 0 0 0 1.8 1.8h12.4A1.8 1.8 0 0 0 20 19v-1.5"/>',
+  gem:'<path d="M7 3.8h10l3.6 5L12 20.4 3.4 8.8 7 3.8z"/><path d="M3.4 8.8h17.2M12 20.4 8.6 8.8 12 3.8l3.4 5L12 20.4"/>',
+  sprout:'<path d="M12 21.5v-8.3"/><path d="M12 13.2c0-3.4-2.6-5.6-6.8-5.6 0 4.2 2.2 6.4 6.8 5.6z"/><path d="M12 11.2c0-3.2 2.4-5.2 6.4-5.2 0 4-2 6-6.4 5.2z"/>',
+  heartPulse:'<path d="M12 20.6S3.8 15.6 3.8 9.9A4.5 4.5 0 0 1 12 6.6a4.5 4.5 0 0 1 8.2 3.3c0 5.7-8.2 10.7-8.2 10.7z"/><path d="M6.5 12h3l1.4-2.6 2.2 4.6 1.4-2h3"/>',
+  female:'<circle cx="12" cy="8" r="5"/><path d="M12 13v8.2M8.8 18h6.4"/>',
+  activity:'<path d="M3 12h4l2.4-6.4 4.2 12 2.4-5.6h5"/>',
+  droplet:'<path d="M12 3.4S5.8 10 5.8 14.6a6.2 6.2 0 0 0 12.4 0C18.2 10 12 3.4 12 3.4z"/>',
+  moon:'<path d="M20.4 14.8A8.6 8.6 0 1 1 9.2 3.6a7 7 0 0 0 11.2 11.2z"/>',
+  info:'<circle cx="12" cy="12" r="8.8"/><path d="M12 11.2v5M12 7.8h.01" stroke-width="2.4"/>',
+  chevronRight:'<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>',
+  chevronLeft:'<path d="m14.5 5.5-6.5 6.5 6.5 6.5"/>',
+  chevronUp:'<path d="m5.5 14.5 6.5-6.5 6.5 6.5"/>',
+  chevronDown:'<path d="m5.5 9.5 6.5 6.5 6.5-6.5"/>',
+  grip:'<path d="M9 5.5h.01M15 5.5h.01M9 12h.01M15 12h.01M9 18.5h.01M15 18.5h.01" stroke-width="2.7"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+};
+function icon(name, cls) {
+  const paths = ICON_PATHS[name] || '';
+  return `<svg class="ico${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+}
+const chev = () => `<span class="chev">${icon('chevronRight')}</span>`;
+
 const $ = s => document.querySelector(s);
 const view = () => $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -87,7 +142,7 @@ async function flushPendingSessions() {
     catch(_) { remaining.push(p); }
   }
   lsSet(PENDING_KEY, remaining);
-  if (sent > 0) toast(sent === 1 ? 'Treino enviado ao servidor. ✅' : sent + ' treinos enviados ao servidor. ✅');
+  if (sent > 0) toast(sent === 1 ? 'Treino enviado ao servidor.' : sent + ' treinos enviados ao servidor.');
 }
 
 /* rascunho do montador: o treino em construção não se perde se a aba fechar */
@@ -131,7 +186,7 @@ window.installApp = async function() {
     if (choice && choice.outcome === 'dismissed') return;
   }
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  openModal(`<h3>📲 Baixar o app TT Training</h3>
+  openModal(`<h3 class="title-ico"><span class="ico-chip">${icon('download')}</span>Baixar o app TT Training</h3>
     <p class="muted">O app instala direto do navegador, sem loja e sem custo. Depois de instalar, ele abre em tela cheia com o ícone na tela inicial, como um aplicativo normal.</p>
     ${isIOS
       ? `<p style="margin-top:12px"><b>No iPhone (Safari):</b><br>1. Toque em <b>Compartilhar</b> (o quadrado com a seta).<br>2. Toque em <b>Adicionar à Tela de Início</b>.<br>3. Toque em <b>Adicionar</b>.</p>`
@@ -207,31 +262,31 @@ function showLimitModal(msg) {
 
 /* ---------------- chrome / navegação ---------------- */
 const NAV_TRAINER = [
-  { hash:'#/resumo', icon:'🏠', label:'Resumo' },
-  { hash:'#/alunos', icon:'👥', label:'Alunos' },
-  { hash:'#/chat', icon:'💬', label:'Chat' },
-  { hash:'#/assistente', icon:'🤖', label:'Assistente' },
-  { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
-  { hash:'#/montador', icon:'📋', label:'Montar' },
-  { hash:'#/ia', icon:'⚡', label:'IA' },
-  { hash:'#/modelos', icon:'✨', label:'Modelos' },
-  { hash:'#/dieta', icon:'🍽️', label:'Dieta' },
-  { hash:'#/financeiro', icon:'💰', label:'Financeiro' },
-  { hash:'#/academia', icon:'🏢', label:'Academia' },
-  { hash:'#/assinatura', icon:'⭐', label:'Assinatura' },
+  { hash:'#/resumo', icon:'home', label:'Resumo' },
+  { hash:'#/alunos', icon:'users', label:'Alunos' },
+  { hash:'#/chat', icon:'chat', label:'Chat' },
+  { hash:'#/assistente', icon:'bot', label:'Assistente' },
+  { hash:'#/biblioteca', icon:'dumbbell', label:'Exercícios' },
+  { hash:'#/montador', icon:'clipboard', label:'Montar' },
+  { hash:'#/ia', icon:'zap', label:'IA' },
+  { hash:'#/modelos', icon:'sparkles', label:'Modelos' },
+  { hash:'#/dieta', icon:'utensils', label:'Dieta' },
+  { hash:'#/financeiro', icon:'wallet', label:'Financeiro' },
+  { hash:'#/academia', icon:'building', label:'Academia' },
+  { hash:'#/assinatura', icon:'star', label:'Assinatura' },
 ];
 const NAV_STUDENT = [
-  { hash:'#/home', icon:'🏠', label:'Início' },
-  { hash:'#/chat', icon:'💬', label:'Chat' },
-  { hash:'#/assistente', icon:'🤖', label:'Assistente' },
-  { hash:'#/dieta', icon:'🍽️', label:'Dieta' },
-  { hash:'#/biblioteca', icon:'🏋️', label:'Exercícios' },
-  { hash:'#/evolucao', icon:'📈', label:'Evolução' },
-  { hash:'#/avaliacoes', icon:'📝', label:'Avaliações' },
+  { hash:'#/home', icon:'home', label:'Início' },
+  { hash:'#/chat', icon:'chat', label:'Chat' },
+  { hash:'#/assistente', icon:'bot', label:'Assistente' },
+  { hash:'#/dieta', icon:'utensils', label:'Dieta' },
+  { hash:'#/biblioteca', icon:'dumbbell', label:'Exercícios' },
+  { hash:'#/evolucao', icon:'chart', label:'Evolução' },
+  { hash:'#/avaliacoes', icon:'clipboardCheck', label:'Avaliações' },
 ];
 function navItems() {
   const items = isTrainer() ? [...NAV_TRAINER] : [...NAV_STUDENT];
-  if (isTrainer() && state.user && state.user.isOwner) items.push({ hash:'#/assinaturas', icon:'🔑', label:'Assinaturas' });
+  if (isTrainer() && state.user && state.user.isOwner) items.push({ hash:'#/assinaturas', icon:'key', label:'Assinaturas' });
   return items;
 }
 function renderChrome() {
@@ -247,8 +302,8 @@ function renderChrome() {
   $('#top-owner').classList.toggle('hidden', !(state.user && state.user.isOwner));
   const items = navItems();
   const chatBadge = '<span class="nav-badge" data-chat-badge style="display:none"></span>';
-  $('#side-nav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}">${i.icon} ${i.label}${i.hash === '#/chat' ? chatBadge : ''}</a>`).join('');
-  $('#bottomnav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}"><span class="ico">${i.icon}</span>${i.label}${i.hash === '#/chat' ? chatBadge : ''}</a>`).join('');
+  $('#side-nav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}">${icon(i.icon)}<span>${i.label}</span>${i.hash === '#/chat' ? chatBadge : ''}</a>`).join('');
+  $('#bottomnav').innerHTML = items.map(i => `<a href="${i.hash}" data-nav="${i.hash}"><span class="nav-ico-wrap">${icon(i.icon)}${i.hash === '#/chat' ? chatBadge : ''}</span><span>${i.label}</span></a>`).join('');
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === '#/' + state.route.split('/')[1]));
   refreshChatBadge();
 }
@@ -289,6 +344,7 @@ async function route() {
   if (!state.user && page !== 'login') { location.hash = '#/login'; return; }
   if (state.user && page === 'login') { location.hash = isTrainer() ? '#/resumo' : '#/home'; return; }
   renderChrome();
+  view().classList.remove('view-enter'); void view().offsetWidth; view().classList.add('view-enter');
   flushPendingSessions().catch(() => {});
   window.scrollTo(0,0);
   const pages = {
@@ -310,12 +366,12 @@ function renderLogin() {
   view().innerHTML = `
   <div class="auth-wrap">
     <img src="logo.webp" alt="TT Training" class="auth-logo">
-    <div class="auth-brand">TT TRAINING</div>
+    <div class="auth-brand">TT <span>TRAINING</span></div>
     <p class="auth-tag">A plataforma do personal trainer.<br>Treinos, alunos e cobranças em um só lugar.</p>
     <div class="hero-feats">
-      <div class="feat-card"><div class="feat-ico">🏋️</div><div class="feat-txt">120 exercícios</div><div class="feat-sub">todos com vídeo</div></div>
-      <div class="feat-card"><div class="feat-ico">✨</div><div class="feat-txt">5 modelos prontos</div><div class="feat-sub">aplicar em 1 toque</div></div>
-      <div class="feat-card"><div class="feat-ico">💰</div><div class="feat-txt">Financeiro</div><div class="feat-sub">cobranças e Pix</div></div>
+      <div class="feat-card"><div class="ico-chip">${icon('dumbbell')}</div><div class="feat-txt">120 exercícios</div><div class="feat-sub">todos com vídeo</div></div>
+      <div class="feat-card"><div class="ico-chip tone-violet">${icon('sparkles')}</div><div class="feat-txt">5 modelos prontos</div><div class="feat-sub">aplicar em 1 toque</div></div>
+      <div class="feat-card"><div class="ico-chip tone-green">${icon('wallet')}</div><div class="feat-txt">Financeiro</div><div class="feat-sub">cobranças e Pix</div></div>
     </div>
     <div class="role-toggle">
       <button id="role-trainer" class="${authRole==='trainer'?'active':''}" onclick="setAuthRole('trainer')">Sou Personal</button>
@@ -331,7 +387,7 @@ function renderLogin() {
         <div class="btn-row"><button class="btn btn-block" type="submit">Entrar</button></div>
       </form>
       <div id="register-block">
-        <div style="text-align:center;color:var(--muted);font-size:13px;margin:18px 0 4px">— ainda não tem conta? —</div>
+        <div class="auth-divider">Ainda não tem conta?</div>
         <form id="register-form">
           <label for="reg-name">Nome completo</label>
           <input id="reg-name" required placeholder="Ex.: Felipe Torres">
@@ -346,7 +402,7 @@ function renderLogin() {
       </div>
       <p class="small muted" style="margin-top:14px">Aluno: use o e-mail e a senha temporária enviados pelo seu personal. Na primeira entrada, você precisará trocar a senha.</p>
     </div>
-    <div class="btn-row"><button id="install-app-btn" class="btn btn-outline btn-block" type="button" onclick="installApp()">📲 Baixar o app na tela inicial</button></div>
+    <div class="btn-row"><button id="install-app-btn" class="btn btn-outline btn-block" type="button" onclick="installApp()">${icon('download')} Baixar o app na tela inicial</button></div>
     <p class="small muted" style="text-align:center;margin-top:8px">Instala direto do navegador, sem loja. Abre em tela cheia, como aplicativo.</p>
   </div>`;
   $('#register-block').style.display = authRole === 'trainer' ? '' : 'none';
@@ -390,7 +446,7 @@ function renderChangePassword(forced) {
   view().innerHTML = `
   <div class="auth-wrap">
     <img src="logo.webp" alt="TT Training" class="auth-logo">
-    <div class="auth-brand">TT TRAINING</div>
+    <div class="auth-brand">TT <span>TRAINING</span></div>
     <h2 style="text-align:center;margin-top:16px">Troque sua senha</h2>
     <p class="muted" style="text-align:center">Por segurança, crie uma senha nova antes de continuar.</p>
     <div class="card">
@@ -434,36 +490,44 @@ async function renderResumo() {
   const trial = ov.trialDaysLeft ?? state.subscription?.trialDaysLeft;
   /* Lista de atenção: o que precisa de ação hoje, num só lugar. */
   const attention = [];
-  if ((ov.overdueCharges ?? 0) > 0) attention.push({ icon:'⚠️', cls:'red', t:`${ov.overdueCharges} cobrança(s) vencida(s)`, s:'Alguns alunos estão com pagamento atrasado.', href:'#/financeiro' });
-  if (state.user.isOwner && ownerSubs && (ownerSubs.pending||[]).length > 0) attention.push({ icon:'🔑', cls:'red', t:`${ownerSubs.pending.length} pedido(s) de plano aguardando`, s:'Confirme o Pix e libere o plano.', href:'#/assinaturas' });
-  if (trial != null && trial > 0 && trial <= 5) attention.push({ icon:'⏳', cls:'', t:`Seu teste grátis termina em ${trial} dia(s)`, s:'Escolha um plano para não perder o acesso.', href:'#/assinatura' });
-  if (ov.studentLimit && (ov.activeStudents ?? 0) >= ov.studentLimit) attention.push({ icon:'👥', cls:'', t:'Seu plano atingiu o limite de alunos', s:'Faça upgrade para cadastrar mais alunos.', href:'#/assinatura' });
-  if ((ov.activeStudents ?? 0) > 0 && (ov.workoutsThisWeek ?? 0) === 0) attention.push({ icon:'📉', cls:'', t:'Nenhum treino concluído nesta semana', s:'Confira se seus alunos estão treinando.', href:'#/alunos' });
+  if ((ov.overdueCharges ?? 0) > 0) attention.push({ icon:'alert', cls:'red', t:`${ov.overdueCharges} cobrança(s) vencida(s)`, s:'Alguns alunos estão com pagamento atrasado.', href:'#/financeiro' });
+  if (state.user.isOwner && ownerSubs && (ownerSubs.pending||[]).length > 0) attention.push({ icon:'key', cls:'red', t:`${ownerSubs.pending.length} pedido(s) de plano aguardando`, s:'Confirme o Pix e libere o plano.', href:'#/assinaturas' });
+  if (trial != null && trial > 0 && trial <= 5) attention.push({ icon:'clock', cls:'', t:`Seu teste grátis termina em ${trial} dia(s)`, s:'Escolha um plano para não perder o acesso.', href:'#/assinatura' });
+  if (ov.studentLimit && (ov.activeStudents ?? 0) >= ov.studentLimit) attention.push({ icon:'users', cls:'', t:'Seu plano atingiu o limite de alunos', s:'Faça upgrade para cadastrar mais alunos.', href:'#/assinatura' });
+  if ((ov.activeStudents ?? 0) > 0 && (ov.workoutsThisWeek ?? 0) === 0) attention.push({ icon:'trendingDown', cls:'', t:'Nenhum treino concluído nesta semana', s:'Confira se seus alunos estão treinando.', href:'#/alunos' });
   view().innerHTML = `
-  <div class="hero-card"><h1>Olá, ${esc((state.user.name||'personal').split(' ')[0])} 👋</h1><p>${esc(state.user.gym||'TT Training')} · ${trial != null && trial > 0 ? `teste grátis com ${trial} dia(s) restante(s)` : 'sua plataforma de treinos'}</p></div>
-  <div class="quick-grid">
-    <button class="quick-card" onclick="openAddStudent()"><span class="q-ico">👥</span><span><span class="q-t">Novo aluno</span><br><span class="q-s">Cadastrar e liberar acesso</span></span></button>
-    <a class="quick-card" href="#/montador"><span class="q-ico">📋</span><span><span class="q-t">Montar treino</span><br><span class="q-s">Do zero, com a biblioteca</span></span></a>
-    <a class="quick-card" href="#/ia"><span class="q-ico">⚡</span><span><span class="q-t">Montar com IA</span><br><span class="q-s">Treino gerado em segundos</span></span></a>
-    <a class="quick-card" href="#/modelos"><span class="q-ico">✨</span><span><span class="q-t">Modelos prontos</span><br><span class="q-s">5 treinos validados</span></span></a>
-    <a class="quick-card" href="#/dieta"><span class="q-ico">🍽️</span><span><span class="q-t">Dieta</span><br><span class="q-s">Planos alimentares e aderência</span></span></a>
-    <a class="quick-card" href="#/financeiro"><span class="q-ico">💰</span><span><span class="q-t">Financeiro</span><br><span class="q-s">Cobranças e recebimentos</span></span></a>
+  <div class="hero-card">
+    <div class="eyebrow">Painel do personal</div>
+    <h1>Olá, ${esc((state.user.name||'personal').split(' ')[0])} 👋</h1>
+    <p>${esc(state.user.gym||'TT Training')}</p>
+    ${trial != null && trial > 0 ? `<div class="trial-chip">
+      <div class="trial-row"><span class="lbl">${icon('gift')} Teste grátis</span><b>${trial} dia(s) restante(s)</b></div>
+      <div class="trial-bar"><i style="width:${Math.max(4, Math.min(100, Math.round(trial/21*100)))}%"></i></div>
+    </div>` : ''}
   </div>
-  ${state.user.isOwner ? `<a class="quick-card" href="#/assinaturas" style="margin-bottom:14px;border-color:rgba(245,158,11,.5)"><span class="q-ico">🔑</span><span><span class="q-t">Painel do dono — Assinaturas</span><br><span class="q-s">Liberar planos após confirmar o Pix</span></span></a>` : ''}
-  ${attention.length ? `<div class="card"><h3>👀 Precisa da sua atenção</h3>
+  <div class="quick-grid">
+    <button class="quick-card" onclick="openAddStudent()"><span class="ico-chip">${icon('users')}</span><span class="q-body"><span class="q-t">Novo aluno</span><span class="q-s">Cadastrar e liberar acesso</span></span><span class="q-chev">${icon('chevronRight')}</span></button>
+    <a class="quick-card" href="#/montador"><span class="ico-chip tone-neutral">${icon('clipboard')}</span><span class="q-body"><span class="q-t">Montar treino</span><span class="q-s">Do zero, com a biblioteca</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
+    <a class="quick-card" href="#/ia"><span class="ico-chip tone-gold">${icon('zap')}</span><span class="q-body"><span class="q-t">Montar com IA</span><span class="q-s">Treino gerado em segundos</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
+    <a class="quick-card" href="#/modelos"><span class="ico-chip tone-violet">${icon('sparkles')}</span><span class="q-body"><span class="q-t">Modelos prontos</span><span class="q-s">5 treinos validados</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
+    <a class="quick-card" href="#/dieta"><span class="ico-chip tone-green">${icon('utensils')}</span><span class="q-body"><span class="q-t">Dieta</span><span class="q-s">Planos alimentares e aderência</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
+    <a class="quick-card" href="#/financeiro"><span class="ico-chip tone-info">${icon('wallet')}</span><span class="q-body"><span class="q-t">Financeiro</span><span class="q-s">Cobranças e recebimentos</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
+  </div>
+  ${state.user.isOwner ? `<a class="quick-card owner" href="#/assinaturas" style="margin-bottom:14px"><span class="ico-chip tone-gold">${icon('crown')}</span><span class="q-body"><span class="q-t">Painel do dono — Assinaturas</span><span class="q-s">Liberar planos após confirmar o Pix</span></span><span class="q-chev">${icon('chevronRight')}</span></a>` : ''}
+  ${attention.length ? `<div class="card"><h3 class="title-ico"><span class="ico-chip tone-gold" style="width:38px;height:38px;border-radius:12px">${icon('eye')}</span>Precisa da sua atenção</h3>
     ${attention.map(a => `<div class="attention-item ${a.cls}" onclick="location.hash='${a.href}'">
-      <div class="attention-ico">${a.icon}</div>
+      <div class="attention-ico">${icon(a.icon)}</div>
       <div class="grow"><div class="t">${a.t}</div><div class="s">${a.s}</div></div>
-      <span class="muted">›</span></div>`).join('')}
+      ${chev()}</div>`).join('')}
   </div>` : ''}
-  ${trial != null && trial > 0 ? `<div class="card" style="border-color:var(--red)"><b class="red">🎁 Teste grátis: ${trial} dia(s) restante(s)</b><p class="small muted">Aproveite todos os recursos. Depois do teste, escolha um plano em Assinatura.</p></div>` : ''}
+  ${trial != null && trial > 0 ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('gift')}</span>Teste grátis: ${trial} dia(s) restante(s)</h3><p class="small muted" style="margin-top:8px">Aproveite todos os recursos. Depois do teste, escolha um plano em Assinatura.</p></div>` : ''}
   ${(ov.activeStudents ?? 0) === 0 ? `<div class="card" style="border-color:var(--red)">
-    <h3>🚀 Comece por aqui</h3>
+    <h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('rocket')}</span>Comece por aqui</h3>
     <p class="small muted" style="margin:8px 0 4px">Sua conta está pronta. Em 3 passos você já vende o primeiro treino:</p>
     <p class="feat"><b>1.</b> Cadastre seu primeiro aluno</p>
     <p class="feat"><b>2.</b> Aplique um modelo pronto ou monte o treino dele</p>
     <p class="feat"><b>3.</b> Acompanhe a evolução e cobre pelo Financeiro</p>
-    <div class="btn-row"><button class="btn btn-block" onclick="openAddStudent()">+ Cadastrar primeiro aluno</button></div>
+    <div class="btn-row"><button class="btn btn-block" onclick="openAddStudent()">${icon('plus')} Cadastrar primeiro aluno</button></div>
     <div class="btn-row"><a class="btn btn-ghost" style="flex:1" href="#/modelos">Ver modelos prontos</a><a class="btn btn-ghost" style="flex:1" href="#/biblioteca">Ver 120 exercícios</a></div>
   </div>` : ''}
   <div class="grid grid-3">
@@ -493,14 +557,14 @@ async function renderAlunos() {
   const active = state.students.filter(s => s.active !== false);
   view().innerHTML = `
   <div class="page-head"><div><h1>Alunos</h1><p>${active.length} aluno(s) ativo(s)</p></div>
-  <button class="btn btn-sm" onclick="openAddStudent()">+ Novo aluno</button></div>
+  <button class="btn btn-sm" onclick="openAddStudent()">${icon('plus')} Novo aluno</button></div>
   <input class="search" id="stu-search" type="search" placeholder="Buscar por nome ou e-mail…" value="${esc(studentsQuery)}">
-  ${list.length === 0 ? `<div class="empty"><div class="big">👥</div><h3>${state.students.length===0?'Nenhum aluno ainda':'Nenhum aluno encontrado'}</h3><p>${state.students.length===0?'Cadastre seu primeiro aluno e monte o treino dele.':'Tente outro termo de busca.'}</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openAddStudent()">+ Cadastrar aluno</button></div></div>`
+  ${list.length === 0 ? `<div class="empty"><div class="big">${icon('users')}</div><h3>${state.students.length===0?'Nenhum aluno ainda':'Nenhum aluno encontrado'}</h3><p>${state.students.length===0?'Cadastre seu primeiro aluno e monte o treino dele.':'Tente outro termo de busca.'}</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openAddStudent()">${icon('plus')} Cadastrar aluno</button></div></div>`
   : list.map(s => `<div class="list-item" onclick="location.hash='#/aluno/${s.id}'">
       <div class="avatar">${esc(initials(s.name))}</div>
       <div class="grow"><div class="t">${esc(s.name)}</div><div class="s">${esc(s.email||'')}</div></div>
       ${s.active === false ? '<span class="badge">Inativo</span>' : '<span class="badge badge-ok">Ativo</span>'}
-      <span class="muted">›</span></div>`).join('')}`;
+      ${chev()}</div>`).join('')}`;
   $('#stu-search').addEventListener('input', e => { studentsQuery = e.target.value; renderAlunos(); const el = $('#stu-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); });
 }
 window.openAddStudent = function() {
@@ -521,7 +585,7 @@ window.openAddStudent = function() {
       const created = await apiPost('/students', { name, email, tempPassword });
       closeModal();
       await loadStudents();
-      openModal(`<h3>Aluno cadastrado! 🎉</h3>
+      openModal(`<h3 class="title-ico"><span class="ico-chip tone-green">${icon('checkCircle')}</span>Aluno cadastrado!</h3>
         <p>Envie estes dados ao aluno <b>${esc(name)}</b>:</p>
         <div class="card" style="margin-top:12px">
           <div class="kv"><span>E-mail</span><b>${esc(email)}</b></div>
@@ -563,7 +627,7 @@ async function renderAluno(id) {
   } catch(e) { handleApiError(e); return; }
   const last = assessments[assessments.length-1];
   view().innerHTML = `
-  <a href="#/alunos" class="small">‹ Voltar para alunos</a>
+  <a href="#/alunos" class="back-link">${icon('chevronLeft')} Voltar para alunos</a>
   <div class="card" style="margin-top:12px">
     <div style="display:flex;gap:14px;align-items:center">
       <div class="avatar" style="width:56px;height:56px;font-size:22px">${esc(initials(s.name))}</div>
@@ -571,8 +635,8 @@ async function renderAluno(id) {
       ${s.active === false ? '<span class="badge">Inativo</span>' : '<span class="badge badge-ok">Ativo</span>'}</div>
     </div>
     <div class="btn-row">
-      <a class="btn btn-sm" href="#/montador?studentId=${s.id}">+ Novo treino</a>
-      <a class="btn btn-sm" href="#/chat/${s.id}">💬 Conversar</a>
+      <a class="btn btn-sm" href="#/montador?studentId=${s.id}">${icon('plus')} Novo treino</a>
+      <a class="btn btn-sm" href="#/chat/${s.id}">${icon('chat')} Conversar</a>
       <a class="btn btn-ghost btn-sm" href="#/evolucao?studentId=${s.id}">Evolução</a>
       <a class="btn btn-ghost btn-sm" href="#/avaliacoes?studentId=${s.id}">Avaliações</a>
       ${s.active === false
@@ -583,7 +647,7 @@ async function renderAluno(id) {
   <h3 style="margin:16px 0 8px">Treinos</h3>
   ${workouts.length === 0 ? `<div class="card muted small">Nenhum treino montado ainda. <a href="#/montador?studentId=${s.id}">Montar o primeiro treino</a> ou aplicar um <a href="#/modelos">modelo pronto</a>.</div>`
     : workouts.map(w => `<div class="list-item" onclick="location.hash='#/montador/${w.id}'">
-      <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercício(s)${w.createdAt ? ' · ' + fmtDate(w.createdAt) : ''}</div></div><span class="muted">›</span></div>`).join('')}
+      <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercício(s)${w.createdAt ? ' · ' + fmtDate(w.createdAt) : ''}</div></div>${chev()}</div>`).join('')}
   <h3 style="margin:16px 0 8px">Evolução</h3>
   <div class="card">
     ${evo && evo.maxLoadByExercise && Object.keys(evo.maxLoadByExercise).length
@@ -594,8 +658,8 @@ async function renderAluno(id) {
   <h3 style="margin:16px 0 8px">Check-in diário</h3>
   <div class="card">
     ${ckData
-      ? `<div class="kv"><span>Sequência atual</span><b>🔥 ${ckData.streak} dia(s) seguidos</b></div>
-      ${(ckData.checkins||[]).slice(0,7).map(c => `<div class="kv"><span>${fmtDate(c.date)}${c.mood ? ' · ' + esc(c.mood) : ''}</span><b>${c.workoutDone ? '✅ Treinou' : '— sem treino'}${c.waterGlasses != null ? ' · 💧 ' + c.waterGlasses + ' copos' : ''}${c.sleepHours != null ? ' · 😴 ' + c.sleepHours + 'h' : ''}</b></div>`).join('') || '<p class="muted small">Sem check-ins ainda.</p>'}`
+      ? `<div class="kv"><span>Sequência atual</span><b>${icon('flame')} ${ckData.streak} dia(s) seguidos</b></div>
+      ${(ckData.checkins||[]).slice(0,7).map(c => `<div class="kv"><span>${fmtDate(c.date)}${c.mood ? ' · ' + esc(c.mood) : ''}</span><b>${c.workoutDone ? icon('check') + ' Treinou' : '— sem treino'}${c.waterGlasses != null ? ' · ' + icon('droplet') + ' ' + c.waterGlasses + ' copos' : ''}${c.sleepHours != null ? ' · ' + icon('moon') + ' ' + c.sleepHours + 'h' : ''}</b></div>`).join('') || '<p class="muted small">Sem check-ins ainda.</p>'}`
       : '<p class="muted small">Sem check-ins ainda.</p>'}
   </div>
   <h3 style="margin:16px 0 8px">Cobranças</h3>
@@ -611,7 +675,7 @@ async function renderAluno(id) {
       <div class="kv"><span>Aderência (7 dias)</span><b>${dietAdh.summary.adherencePct != null ? dietAdh.summary.adherencePct + '% · ' + dietAdh.summary.doneMeals + ' de ' + dietAdh.summary.totalMeals + ' refeições' : 'Sem registros ainda'}</b></div>
       ${(dietAdh.days||[]).slice(0,7).map(d => `<div class="kv"><span>${fmtDate(d.date)}</span><b>${d.checked === 0 ? '— sem registro' : d.done + ' de ' + d.meals + ' refeições feitas'}</b></div>`).join('')}`
       : '<p class="muted small">Nenhum plano alimentar atribuído a este aluno.</p>'}
-    <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/dieta">🍽️ Ver planos e atribuir</a></div>
+    <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/dieta">${icon('utensils')} Ver planos e atribuir</a></div>
   </div>`;
 }
 window.toggleStudent = function(id, reactivate) {
@@ -645,7 +709,7 @@ async function renderBiblioteca() {
     (!q || (ex.name||'').toLowerCase().includes(q) || (ex.channel||'').toLowerCase().includes(q)));
   view().innerHTML = `
   <div class="page-head"><div><h1>Biblioteca</h1><p>${state.exercises.length} exercícios · vídeos com crédito do canal</p></div>
-  ${isTrainer() ? '<button class="btn btn-sm" onclick="openCreateExercise()">+ Criar exercício</button>' : ''}</div>
+  ${isTrainer() ? `<button class="btn btn-sm" onclick="openCreateExercise()">${icon('plus')} Criar exercício</button>` : ''}</div>
   <div class="sticky-tools">
   <input class="search" id="lib-search" type="search" placeholder="Buscar exercício ou canal…" value="${esc(libQuery)}">
   <div class="chips">
@@ -653,10 +717,10 @@ async function renderBiblioteca() {
     ${GROUPS.map(g => `<button class="chip ${libGroup===g?'active':''}" onclick="setLibGroup('${g}')">${g}</button>`).join('')}
   </div>
   </div>
-  ${list.length === 0 ? `<div class="empty"><div class="big">🔍</div><h3>Nenhum exercício encontrado</h3><p>Tente outro termo ou outro grupo muscular.</p></div>`
+  ${list.length === 0 ? `<div class="empty"><div class="big">${icon('search')}</div><h3>Nenhum exercício encontrado</h3><p>Tente outro termo ou outro grupo muscular.</p></div>`
   : list.map(ex => `<div class="list-item" onclick="location.hash='#/exercicio/${ex.id}'">
       <div class="grow"><div class="t">${esc(ex.name)}</div><div class="s">${esc(ex.group||'')} · ${esc(ex.type||'')} · ${esc(ex.channel||'')}</div></div>
-      ${ex.shorts ? '<span class="badge">Shorts</span>' : ''}<span class="muted">›</span></div>`).join('')}`;
+      ${ex.shorts ? '<span class="badge">Shorts</span>' : ''}${chev()}</div>`).join('')}`;
   const sEl = $('#lib-search');
   sEl.addEventListener('input', e => { libQuery = e.target.value; renderBiblioteca(); const el = $('#lib-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); });
 }
@@ -691,7 +755,7 @@ async function renderExercicio(id) {
   try { ex = await apiGet('/exercises/' + id); } catch(e) { handleApiError(e); return; }
   const embed = ytEmbed(ex);
   view().innerHTML = `
-  <a href="#/biblioteca" class="small">‹ Voltar para a biblioteca</a>
+  <a href="#/biblioteca" class="back-link">${icon('chevronLeft')} Voltar para a biblioteca</a>
   <h1 style="margin-top:12px">${esc(ex.name)}</h1>
   <p><span class="badge">${esc(ex.group||'')}</span> <span class="badge">${esc(ex.type||'')}</span> ${ex.shorts ? '<span class="badge">Shorts</span>' : ''}</p>
   ${embed ? `<div class="video-wrap"><iframe src="${embed}" title="${esc(ex.videoTitle||ex.name)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`
@@ -734,11 +798,11 @@ function builderItemsHtml() {
   const exById = Object.fromEntries(state.exercises.map(x => [String(x.id), x]));
   return `
   <h3 class="section-title">Exercícios do treino <span class="builder-count">(${b.items.length})</span></h3>
-  ${b.items.length === 0 ? '<div class="empty"><div class="big">🏋️</div><h3>Treino vazio</h3><p>Busque um exercício abaixo e toque em “Adicionar”.</p></div>' : ''}
+  ${b.items.length === 0 ? `<div class="empty"><div class="big">${icon('dumbbell')}</div><h3>Treino vazio</h3><p>Busque um exercício abaixo e toque em “Adicionar”.</p></div>` : ''}
   <div id="builder-items">
   ${b.items.map((it, i) => { const ex = exById[String(it.exerciseId)] || { name:'Exercício removido', group:'', channel:'' }; return `
     <div class="builder-item" id="builder-item-${i}" data-idx="${i}" draggable="true">
-      <span class="drag-handle" title="Arrastar para reordenar">⠿</span>
+      <span class="drag-handle" title="Arrastar para reordenar">${icon('grip')}</span>
       <div class="grow">
         <b>${i+1}. ${esc(ex.name)}</b> <span class="muted small">${esc(ex.group||'')} · ${esc(ex.channel||'')}</span>
         <div class="mini">
@@ -748,9 +812,9 @@ function builderItemsHtml() {
         </div>
       </div>
       <div style="display:flex;flex-direction:column;gap:6px">
-        <button class="icon-btn" title="Subir" onclick="moveBuilderItem(${i},-1)" ${i===0?'disabled':''}>↑</button>
-        <button class="icon-btn" title="Descer" onclick="moveBuilderItem(${i},1)" ${i===b.items.length-1?'disabled':''}>↓</button>
-        <button class="icon-btn" title="Remover" onclick="removeBuilderItem(${i})">✕</button>
+        <button class="icon-btn" title="Subir" onclick="moveBuilderItem(${i},-1)" ${i===0?'disabled':''}>${icon('chevronUp')}</button>
+        <button class="icon-btn" title="Descer" onclick="moveBuilderItem(${i},1)" ${i===b.items.length-1?'disabled':''}>${icon('chevronDown')}</button>
+        <button class="icon-btn" title="Remover" onclick="removeBuilderItem(${i})">${icon('x')}</button>
       </div>
     </div>`; }).join('')}
   </div>`;
@@ -834,7 +898,7 @@ async function renderMontador(id) {
   <div id="b-results"></div>
   <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
     <button class="btn" style="flex:1" onclick="saveBuilder()">Salvar treino</button>
-    <a class="btn btn-ghost" href="#/ia${b.studentId ? '?studentId='+b.studentId : ''}">⚡ Montar com IA</a>
+    <a class="btn btn-ghost" href="#/ia${b.studentId ? '?studentId='+b.studentId : ''}">${icon('zap')} Montar com IA</a>
     ${b.id ? `<button class="btn btn-ghost" onclick="duplicateWorkout('${b.id}')">Duplicar</button><button class="btn btn-ghost" onclick="openBulkAssign()">Aplicar a outros</button>` : ''}
     <button class="btn btn-ghost" onclick="cancelBuilder()">Cancelar</button>
   </div>`;
@@ -858,7 +922,7 @@ async function renderMontador(id) {
   document.querySelectorAll('#b-chips .chip').forEach(c => c.addEventListener('click', () => window.setBuilderGroup(c.dataset.group)));
   renderResults('');
   $('#b-search').addEventListener('input', e => renderResults(e.target.value));
-  if (draftRestored) toast('Rascunho do treino restaurado. 💾');
+  if (draftRestored) toast('Rascunho do treino restaurado.');
 }
 window.addBuilderExercise = function(exId) {
   const ex = state.exercises.find(x => String(x.id) === String(exId));
@@ -929,11 +993,11 @@ window.deleteWorkout = function(id) {
 
 /* ---------------- MODELOS PRONTOS ---------------- */
 const MODEL_META = {
-  hipertrofia: { emoji:'💪', goal:'Hipertrofia', division:'4x/semana — A/B', description:'A — Peito/Tríceps · B — Costas/Bíceps · A — Pernas · B — Ombros/Abdômen. 5–6 exercícios por treino, 3–4 séries de 8–12 reps, descanso 60–90 s.' },
-  emagrecimento: { emoji:'🔥', goal:'Emagrecimento', division:'3x/semana — Full body', description:'Corpo inteiro com ênfase alternada. 6–8 exercícios, 3 séries de 12–15 reps, descanso 45–60 s, ritmo acelerado.' },
-  iniciante: { emoji:'🌱', goal:'Iniciante', division:'3x/semana — Full body', description:'Mesmos treinos com progressão de carga. 6 exercícios, 2–3 séries de 10–12 reps, descanso 60–90 s, máquinas e halteres.' },
-  feminino: { emoji:'👩', goal:'Feminino', division:'4x/semana — Glúteos e pernas', description:'A — Pernas/Glúteos · B — Superior + Abdômen. 6 exercícios, 3–4 séries de 10–15 reps, descanso 60 s.' },
-  terceira: { emoji:'🧓', goal:'Terceira idade', division:'3x/semana — Full body, baixo impacto', description:'Mobilidade, equilíbrio e força funcional. 6 exercícios, 2–3 séries de 10–15 reps, descanso 90 s, sem impacto.' },
+  hipertrofia: { icon:'dumbbell', goal:'Hipertrofia', division:'4x/semana — A/B', description:'A — Peito/Tríceps · B — Costas/Bíceps · A — Pernas · B — Ombros/Abdômen. 5–6 exercícios por treino, 3–4 séries de 8–12 reps, descanso 60–90 s.' },
+  emagrecimento: { icon:'flame', goal:'Emagrecimento', division:'3x/semana — Full body', description:'Corpo inteiro com ênfase alternada. 6–8 exercícios, 3 séries de 12–15 reps, descanso 45–60 s, ritmo acelerado.' },
+  iniciante: { icon:'sprout', goal:'Iniciante', division:'3x/semana — Full body', description:'Mesmos treinos com progressão de carga. 6 exercícios, 2–3 séries de 10–12 reps, descanso 60–90 s, máquinas e halteres.' },
+  feminino: { icon:'female', goal:'Feminino', division:'4x/semana — Glúteos e pernas', description:'A — Pernas/Glúteos · B — Superior + Abdômen. 6 exercícios, 3–4 séries de 10–15 reps, descanso 60 s.' },
+  terceira: { icon:'heartPulse', goal:'Terceira idade', division:'3x/semana — Full body, baixo impacto', description:'Mobilidade, equilíbrio e força funcional. 6 exercícios, 2–3 séries de 10–15 reps, descanso 90 s, sem impacto.' },
 };
 async function renderModelos() {
   if (!isTrainer()) { location.hash = '#/home'; return; }
@@ -941,14 +1005,14 @@ async function renderModelos() {
   try { state.templates = await apiGet('/templates'); await loadStudents(); } catch(e) { handleApiError(e); }
   view().innerHTML = `
   <div class="page-head"><div><h1>Modelos prontos</h1><p>5 treinos validados — aplique a um aluno em um toque.</p></div>
-  <a class="btn btn-sm" href="#/ia">⚡ Montar com IA</a></div>
-  ${state.templates.length === 0 ? '<div class="empty"><div class="big">✨</div><h3>Nenhum modelo disponível</h3><p>Os modelos ainda não foram carregados no servidor.</p></div>' : ''}
+  <a class="btn btn-sm" href="#/ia">${icon('zap')} Montar com IA</a></div>
+  ${state.templates.length === 0 ? `<div class="empty"><div class="big">${icon('sparkles')}</div><h3>Nenhum modelo disponível</h3><p>Os modelos ainda não foram carregados no servidor.</p></div>` : ''}
   <div class="grid grid-2">
   ${state.templates.map(t => {
     const key = (t.goal||t.name||'').toLowerCase();
-    const meta = MODEL_META[Object.keys(MODEL_META).find(k => key.includes(k)) ] || { emoji:'✨', goal:t.goal||'', division:t.division||'', description:t.description||'' };
+    const meta = MODEL_META[Object.keys(MODEL_META).find(k => key.includes(k)) ] || { icon:'sparkles', goal:t.goal||'', division:t.division||'', description:t.description||'' };
     return `<div class="card">
-      <div style="font-size:30px">${meta.emoji}</div>
+      <div class="ico-chip tone-violet" style="margin-bottom:12px">${icon(meta.icon || 'sparkles')}</div>
       <h3>${esc(t.name)}</h3>
       <p class="small"><b>${esc(meta.division || t.division || '')}</b></p>
       <p class="small muted">${esc(meta.description || t.description || '')}</p>
@@ -985,11 +1049,11 @@ window.openApplyTemplate = function(tid, tname) {
 // reps/descanso, remover, adicionar) → aplicar ao aluno. A geração é do
 // motor por regras em server/ai_workout.js (custo zero, sem API externa).
 const AI_GOALS = [
-  { id:'hipertrofia', label:'Hipertrofia', emoji:'💪' },
-  { id:'emagrecimento', label:'Emagrecimento', emoji:'🔥' },
-  { id:'iniciante', label:'Iniciante', emoji:'🌱' },
-  { id:'feminino', label:'Feminino', emoji:'👩' },
-  { id:'terceira', label:'Terceira idade', emoji:'🧓' },
+  { id:'hipertrofia', label:'Hipertrofia', icon:'dumbbell' },
+  { id:'emagrecimento', label:'Emagrecimento', icon:'flame' },
+  { id:'iniciante', label:'Iniciante', icon:'sprout' },
+  { id:'feminino', label:'Feminino', icon:'female' },
+  { id:'terceira', label:'Terceira idade', icon:'heartPulse' },
 ];
 const AI_LEVELS = ['iniciante', 'intermediário', 'avançado'];
 const AI_DAYS = [2, 3, 4, 5, 6];
@@ -1026,19 +1090,19 @@ async function renderAI() {
   if (!isTrainer()) { location.hash = '#/home'; return; }
   const params = state.query || new URLSearchParams();
   if (params.get('studentId') && !aiForm.studentId) aiForm.studentId = params.get('studentId');
-  view().innerHTML = `<h1>⚡ Montar com IA</h1><p class="muted">Carregando…</p>`;
+  view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Montar com IA</h1><p class="muted">Carregando…</p>`;
   try { await loadStudents(); await loadExercises(); } catch(e) { handleApiError(e); }
   if (aiResult) return renderAIPreview();
   const f = aiForm;
   const actives = state.students.filter(s => s.active !== false);
   view().innerHTML = `
-  <div class="page-head"><div><h1>⚡ Montar com IA</h1><p>A IA monta o treino completo do aluno em segundos — você revisa, ajusta e aplica.</p></div></div>
+  <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Montar com IA</h1><p>A IA monta o treino completo do aluno em segundos — você revisa, ajusta e aplica.</p></div></div>
   <div class="card">
     <label for="ai-student">Aluno</label>
     <select id="ai-student"><option value="">Selecione o aluno…</option>
       ${actives.map(s=>`<option value="${s.id}" ${String(f.studentId)===String(s.id)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
     <label>Objetivo</label>
-    <div class="chips" id="ai-goal-chips">${AI_GOALS.map(g=>`<button class="chip ${f.goal===g.id?'active':''}" data-v="${g.id}">${g.emoji} ${g.label}</button>`).join('')}</div>
+    <div class="chips" id="ai-goal-chips">${AI_GOALS.map(g=>`<button class="chip ${f.goal===g.id?'active':''}" data-v="${g.id}">${icon(g.icon)} ${g.label}</button>`).join('')}</div>
     <label>Nível do aluno</label>
     <div class="chips" id="ai-level-chips">${AI_LEVELS.map(l=>`<button class="chip ${f.level===l?'active':''}" data-v="${l}">${l[0].toUpperCase()+l.slice(1)}</button>`).join('')}</div>
     <label>Dias por semana</label>
@@ -1054,7 +1118,7 @@ async function renderAI() {
       <option value="">Sem foco extra</option>
       ${AI_FOCUS.filter(Boolean).map(g=>`<option value="${g}" ${f.focus===g?'selected':''}>${g}</option>`).join('')}
     </select>
-    <div class="btn-row"><button class="btn btn-block" id="ai-generate" onclick="generateAI()">✨ Gerar treino com IA</button></div>
+    <div class="btn-row"><button class="btn btn-block" id="ai-generate" onclick="generateAI()">${icon('sparkles')} Gerar treino com IA</button></div>
     <p class="small muted" style="margin-top:10px">A IA usa o catálogo de 120 exercícios com vídeo, respeita as restrições do aluno e evita repetir o mesmo exercício em dias seguidos. Você revisa tudo antes de aplicar.</p>
   </div>
   <div class="btn-row"><a class="btn btn-ghost" href="#/montador">Montar do zero</a><a class="btn btn-ghost" href="#/modelos">Ver modelos prontos</a></div>`;
@@ -1099,20 +1163,20 @@ function renderAIPreview() {
   const student = state.students.find(s => String(s.id) === String(r.studentId));
   const exById = Object.fromEntries(state.exercises.map(x => [String(x.id), x]));
   view().innerHTML = `
-  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="aiResult=null;renderAI()">‹ Voltar e gerar outro</button></div>
-  <div class="page-head" style="margin-top:12px"><div><h1>⚡ Treino gerado pela IA</h1>
+  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="aiResult=null;renderAI()">${icon('chevronLeft')} Voltar e gerar outro</button></div>
+  <div class="page-head" style="margin-top:12px"><div><h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Treino gerado pela IA</h1>
   <p>${esc(student ? student.name : '')} · ${esc(r.goalLabel || '')} · ${r.daysPerWeek}x por semana · ${r.sessionMinutes} min por sessão · ${esc(r.equipmentLabel || '')}</p></div></div>
-  ${r.warnings && r.warnings.length ? `<div class="card" style="border-color:var(--warn)"><h3>⚠️ Ajustes feitos pela IA</h3>${r.warnings.map(w=>`<p class="small muted">${esc(w)}</p>`).join('')}</div>` : ''}
+  ${r.warnings && r.warnings.length ? `<div class="card warn-card"><h3>${icon('alert')} Ajustes feitos pela IA</h3>${r.warnings.map(w=>`<p class="small muted">${esc(w)}</p>`).join('')}</div>` : ''}
   ${r.workouts.map((w, wi) => `
     <div class="card">
       <div class="ai-workout-head"><div><h3>${esc(w.name)}</h3><p class="small muted">${w.items.length} exercícios · ${esc(r.prescription.sets)} séries de ${esc(r.prescription.reps)} reps · descanso ${r.prescription.restSeconds}s</p></div>
-      <button class="btn btn-ghost btn-sm" onclick="aiAddExercise(${wi})">+ Exercício</button></div>
-      ${w.cardio ? `<div class="ai-cardio">🏃 ${esc(w.cardio)}</div>` : ''}
+      <button class="btn btn-ghost btn-sm" onclick="aiAddExercise(${wi})">${icon('plus')} Exercício</button></div>
+      ${w.cardio ? `<div class="ai-cardio">${icon('activity')}<span>${esc(w.cardio)}</span></div>` : ''}
       ${w.items.map((it, ii) => { const ex = exById[String(it.exerciseId)] || {}; return `
         <div class="builder-item">
           <div class="grow">
             <b>${ii+1}. ${esc(it.name || ex.name || 'Exercício')}</b> <span class="muted small">${esc(it.group || '')}${ex.channel ? ' · ' + esc(ex.channel) : ''}</span>
-            ${it.youtubeUrl ? `<div class="ai-item-video"><a href="${esc(it.youtubeUrl)}" target="_blank" rel="noopener">▶ Ver vídeo</a></div>` : ''}
+            ${it.youtubeUrl ? `<div class="ai-item-video"><a href="${esc(it.youtubeUrl)}" target="_blank" rel="noopener">${icon('play')} Ver vídeo</a></div>` : ''}
             <div class="mini">
               <div><label>Séries</label><input type="text" value="${esc(it.sets)}" data-w="${wi}" data-i="${ii}" data-f="sets"></div>
               <div><label>Reps</label><input type="text" value="${esc(it.reps)}" data-w="${wi}" data-i="${ii}" data-f="reps"></div>
@@ -1120,8 +1184,8 @@ function renderAIPreview() {
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:6px">
-            <button class="icon-btn" title="Trocar exercício" onclick="aiSwapExercise(${wi},${ii})">⇄</button>
-            <button class="icon-btn" title="Remover" onclick="aiRemoveItem(${wi},${ii})">✕</button>
+            <button class="icon-btn" title="Trocar exercício" onclick="aiSwapExercise(${wi},${ii})">${icon('swap')}</button>
+            <button class="icon-btn" title="Remover" onclick="aiRemoveItem(${wi},${ii})">${icon('x')}</button>
           </div>
         </div>`; }).join('')}
     </div>`).join('')}
@@ -1140,7 +1204,7 @@ window.aiSwapExercise = function(wi, ii) {
   const inWorkout = new Set(aiResult.workouts[wi].items.map(x => String(x.exerciseId)));
   const alts = state.exercises.filter(ex => ex.group === item.group && !inWorkout.has(String(ex.id))).slice(0, 30);
   openModal(`<h3>Trocar exercício</h3><p class="small muted">Alternativas de ${esc(item.group)}:</p>
-    ${alts.length === 0 ? '<p class="muted">Sem alternativas neste grupo.</p>' : alts.map(ex => `<div class="list-item" onclick="aiDoSwap(${wi},${ii},${ex.id})"><div class="grow"><div class="t">${esc(ex.name)}</div><div class="s">${esc(ex.channel||'')}</div></div><span class="muted">›</span></div>`).join('')}`);
+    ${alts.length === 0 ? '<p class="muted">Sem alternativas neste grupo.</p>' : alts.map(ex => `<div class="list-item" onclick="aiDoSwap(${wi},${ii},${ex.id})"><div class="grow"><div class="t">${esc(ex.name)}</div><div class="s">${esc(ex.channel||'')}</div></div>${chev()}</div>`).join('')}`);
 };
 window.aiDoSwap = function(wi, ii, exId) {
   const ex = state.exercises.find(x => String(x.id) === String(exId));
@@ -1192,7 +1256,7 @@ window.applyAI = async function() {
   }
   aiBusy = false;
   if (ok === r.workouts.length) {
-    toast(`${ok} treino(s) aplicado(s) ao aluno! 🎉`);
+    toast(`${ok} treino(s) aplicado(s) ao aluno!`);
     const sid = r.studentId;
     aiResult = null;
     location.hash = '#/aluno/' + sid;
@@ -1214,11 +1278,11 @@ const DIET_GOALS = [
   { id:'personalizado', label:'Personalizado' },
 ];
 const DIET_STATUS = [
-  { id:'feita', label:'✅ Feita', cls:'done' },
-  { id:'nao_feita', label:'❌ Não feita', cls:'missed' },
-  { id:'substituida', label:'🔄 Substituída', cls:'swapped' },
+  { id:'feita', label:'Feita', icon:'check', cls:'done' },
+  { id:'nao_feita', label:'Não feita', icon:'x', cls:'missed' },
+  { id:'substituida', label:'Substituída', icon:'swap', cls:'swapped' },
 ];
-const DIET_NOTE = '⚠️ Este plano alimentar é uma sugestão do seu personal e não substitui o acompanhamento de um nutricionista. Os valores de calorias e macros são aproximados.';
+const DIET_NOTE = 'Este plano alimentar é uma sugestão do seu personal e não substitui o acompanhamento de um nutricionista. Os valores de calorias e macros são aproximados.';
 let dietFoods = [];
 let dietPlansCache = null;   // {templates, plans} do personal
 let dietEditor = null;       // plano em edição {id, name, goal, targetKcal, meals:[{name, items:[{food, grams}]}]}
@@ -1267,7 +1331,7 @@ async function renderDieta() {
 
 async function renderDietaTrainer() {
   if (dietEditor) return renderDietaEditor();
-  view().innerHTML = `<h1>🍽️ Dieta</h1><p class="muted">Carregando…</p>`;
+  view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p class="muted">Carregando…</p>`;
   try {
     await loadDietFoods();
     await loadStudents();
@@ -1276,8 +1340,8 @@ async function renderDietaTrainer() {
   const { templates, plans } = dietPlansCache;
   const studentById = Object.fromEntries(state.students.map(s => [String(s.id), s]));
   view().innerHTML = `
-  <div class="page-head"><div><h1>🍽️ Dieta</h1><p>Planos alimentares para seus alunos, com check-in por refeição e aderência.</p></div></div>
-  <div class="diet-note">${DIET_NOTE}</div>
+  <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p>Planos alimentares para seus alunos, com check-in por refeição e aderência.</p></div></div>
+  <div class="diet-note">${icon('info')}<span>${DIET_NOTE}</span></div>
   <h3 class="section-title">Modelos prontos</h3>
   <p class="section-sub">Toque em "Usar modelo" para copiar o modelo e ajustar para um aluno.</p>
   ${templates.map(t => `<div class="card">
@@ -1290,7 +1354,7 @@ async function renderDietaTrainer() {
       <div class="btn-row"><button class="btn btn-sm" onclick="dietUseTemplate('${t.id}')">Usar modelo</button></div>
     </div>`).join('')}
   <h3 class="section-title">Meus planos</h3>
-  <div class="btn-row" style="margin-top:0;margin-bottom:12px"><button class="btn" onclick="dietNewPlan()">+ Novo plano do zero</button></div>
+  <div class="btn-row" style="margin-top:0;margin-bottom:12px"><button class="btn" onclick="dietNewPlan()">${icon('plus')} Novo plano do zero</button></div>
   ${plans.length === 0 ? '<p class="muted small">Você ainda não criou nenhum plano. Use um modelo pronto ou crie um do zero.</p>'
     : plans.map(p => `<div class="card">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
@@ -1412,7 +1476,7 @@ function renderDietaEditor() {
   const ed = dietEditor;
   const totals = dietPlanTotals(ed);
   view().innerHTML = `
-  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="dietEditor=null;renderDietaTrainer()">‹ Voltar para planos</button></div>
+  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="dietEditor=null;renderDietaTrainer()">${icon('chevronLeft')} Voltar para planos</button></div>
   <div class="page-head" style="margin-top:12px"><div><h1>${ed.id ? 'Editar plano' : 'Novo plano alimentar'}</h1><p>Monte as refeições com alimentos da base. Os macros são calculados na hora.</p></div></div>
   <div class="card">
     <label for="diet-name">Nome do plano</label>
@@ -1428,18 +1492,18 @@ function renderDietaEditor() {
     <div class="card">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
         <input type="text" value="${esc(m.name)}" data-f="mealName" data-m="${mi}" oninput="dietField(this)" style="font-weight:700" aria-label="Nome da refeição">
-        <button class="icon-btn" title="Remover refeição" onclick="dietRemoveMeal(${mi})">✕</button>
+        <button class="icon-btn" title="Remover refeição" onclick="dietRemoveMeal(${mi})">${icon('x')}</button>
       </div>
       <div id="diet-meal-totals-${mi}" class="small muted" style="margin-top:6px">${dietMealTotalsText(m)}</div>
       ${(m.items||[]).map((it, ii) => `
         <div class="food-row">
           <input type="text" list="diet-foods-list" placeholder="Buscar alimento…" value="${esc(it.food)}" data-f="food" data-m="${mi}" data-i="${ii}" oninput="dietField(this)" aria-label="Alimento">
           <input type="number" min="1" max="2000" step="1" value="${it.grams}" data-f="grams" data-m="${mi}" data-i="${ii}" oninput="dietField(this)" aria-label="Gramas"> g
-          <button class="icon-btn" title="Remover alimento" onclick="dietRemoveItem(${mi},${ii})">✕</button>
+          <button class="icon-btn" title="Remover alimento" onclick="dietRemoveItem(${mi},${ii})">${icon('x')}</button>
         </div>`).join('')}
-      <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="dietAddItem(${mi})">+ Adicionar alimento</button></div>
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="dietAddItem(${mi})">${icon('plus')} Adicionar alimento</button></div>
     </div>`).join('')}
-  <div class="btn-row"><button class="btn btn-ghost" onclick="dietAddMeal()">+ Adicionar refeição</button></div>
+  <div class="btn-row"><button class="btn btn-ghost" onclick="dietAddMeal()">${icon('plus')} Adicionar refeição</button></div>
   <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
     <button class="btn" style="flex:1" onclick="dietSave()">${ed.id ? 'Salvar alterações' : 'Criar plano'}</button>
     <button class="btn btn-ghost" onclick="dietEditor=null;renderDietaTrainer()">Cancelar</button>
@@ -1447,44 +1511,44 @@ function renderDietaEditor() {
 }
 
 async function renderDietaAluno() {
-  view().innerHTML = `<h1>🍽️ Dieta</h1><p class="muted">Carregando…</p>`;
+  view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p class="muted">Carregando…</p>`;
   let data = null;
   try { data = await apiGet('/diet/me'); } catch(e) { handleApiError(e); return; }
   const plan = data.plan;
   if (!plan) {
     view().innerHTML = `
-    <div class="page-head"><div><h1>🍽️ Dieta</h1><p>Seu plano alimentar, montado pelo seu personal.</p></div></div>
-    <div class="empty"><div class="big">🍽️</div><h3>Nenhum plano alimentar ainda</h3><p>Seu personal ainda não montou um plano alimentar para você. Fale com ele!</p>
-    <div class="btn-row" style="justify-content:center"><a class="btn" href="#/chat">💬 Falar com o personal</a></div></div>
-    <div class="diet-note">${DIET_NOTE}</div>`;
+    <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p>Seu plano alimentar, montado pelo seu personal.</p></div></div>
+    <div class="empty"><div class="big">${icon('utensils')}</div><h3>Nenhum plano alimentar ainda</h3><p>Seu personal ainda não montou um plano alimentar para você. Fale com ele!</p>
+    <div class="btn-row" style="justify-content:center"><a class="btn" href="#/chat">${icon('chat')} Falar com o personal</a></div></div>
+    <div class="diet-note">${icon('info')}<span>${DIET_NOTE}</span></div>`;
     return;
   }
   const byMeal = {};
   (data.today||[]).forEach(c => { byMeal[c.mealIndex] = c.status; });
   const goalLabel = (DIET_GOALS.find(g=>g.id===plan.goal)||{}).label || '';
   view().innerHTML = `
-  <div class="page-head"><div><h1>🍽️ ${esc(plan.name)}</h1><p>${esc(goalLabel)} · Plano alimentar de hoje · ${plan.meals.length} refeições</p></div></div>
+  <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>${esc(plan.name)}</h1><p>${esc(goalLabel)} · Plano alimentar de hoje · ${plan.meals.length} refeições</p></div></div>
   <div class="card" style="border-color:var(--red)"><h3>Totais do dia</h3>${dietMacroGrid(plan.totals, plan.targetKcal)}</div>
   ${plan.meals.map((m, mi) => {
     const st = byMeal[mi];
     return `<div class="card">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
         <div><h3>${esc(m.name)}</h3><p class="small muted">${Math.round(m.totals.kcal)} kcal · P ${m.totals.protein}g · C ${m.totals.carbs}g · G ${m.totals.fat}g</p></div>
-        ${st ? `<span class="badge ${st === 'feita' ? 'badge-ok' : st === 'substituida' ? 'badge-warn' : ''}">${st === 'feita' ? '✅ Feita' : st === 'substituida' ? '🔄 Substituída' : '❌ Não feita'}</span>` : ''}
+        ${st ? `<span class="badge ${st === 'feita' ? 'badge-ok' : st === 'substituida' ? 'badge-warn' : ''}">${st === 'feita' ? icon('check') + ' Feita' : st === 'substituida' ? icon('swap') + ' Substituída' : icon('x') + ' Não feita'}</span>` : ''}
       </div>
       ${m.items.map(it => `<div class="kv"><span>${esc(it.food)}</span><b>${it.grams} g · ${it.macros ? Math.round(it.macros.kcal) + ' kcal' : '—'}</b></div>`).join('')}
       <div class="meal-status">
-        ${DIET_STATUS.map(s => `<button class="chip ${st === s.id ? s.cls : ''}" onclick="dietCheckin(${mi},'${s.id}')">${s.label}</button>`).join('')}
+        ${DIET_STATUS.map(s => `<button class="chip ${st === s.id ? s.cls : ''}" onclick="dietCheckin(${mi},'${s.id}')">${icon(s.icon)} ${s.label}</button>`).join('')}
       </div>
     </div>`;
   }).join('')}
-  <div class="diet-note">${DIET_NOTE}</div>
-  <div class="btn-row"><a class="btn btn-ghost" href="#/chat">💬 Perguntar ao personal</a></div>`;
+  <div class="diet-note">${icon('info')}<span>${DIET_NOTE}</span></div>
+  <div class="btn-row"><a class="btn btn-ghost" href="#/chat">${icon('chat')} Perguntar ao personal</a></div>`;
 }
 window.dietCheckin = async function(mealIndex, status) {
   try {
     await apiPost('/diet/checkin', { mealIndex, status });
-    const labels = { feita: 'Refeição marcada como feita! ✅', nao_feita: 'Refeição marcada como não feita.', substituida: 'Refeição marcada como substituída. 🔄' };
+    const labels = { feita: 'Refeição marcada como feita!', nao_feita: 'Refeição marcada como não feita.', substituida: 'Refeição marcada como substituída.' };
     toast(labels[status] || 'Check-in registrado!');
     renderDietaAluno();
   } catch(e) { handleApiError(e); }
@@ -1511,20 +1575,20 @@ async function renderHomeAluno() {
   const streak = ck ? ck.streak || 0 : 0;
   const checkinDone = !!(ck && ck.today);
   view().innerHTML = `
-  ${pendingSync > 0 ? `<div class="offline-note">⏳ ${pendingSync} treino(s) concluído(s) sem internet — será(ão) enviado(s) ao seu personal quando a conexão voltar.</div>` : ''}
+  ${pendingSync > 0 ? `<div class="offline-note">${icon('clock')}<span>${pendingSync} treino(s) concluído(s) sem internet — será(ão) enviado(s) ao seu personal quando a conexão voltar.</span></div>` : ''}
   ${today ? `<div class="hero-workout">
       <div class="hero-eyebrow">Treino de hoje</div>
       <h2>${esc(today.name)}</h2>
       <div class="hero-sub">${(today.items||[]).length} exercícios · ${totalSets} séries</div>
-      <div class="btn-row"><a class="btn btn-white btn-block" href="#/execucao/${today.id}">▶ Começar treino</a></div>
+      <div class="btn-row"><a class="btn btn-white btn-block" href="#/execucao/${today.id}">${icon('play')} Começar treino</a></div>
       <div class="hero-meta">
-        <span class="pill">🔥 ${streak} dia(s) de sequência</span>
-        <span class="pill">${checkinDone ? '✅ Check-in de hoje feito' : '📝 Check-in de hoje pendente'}</span>
+        <span class="pill">${icon('flame')} ${streak} dia(s) de sequência</span>
+        <span class="pill">${checkinDone ? icon('checkCircle') + ' Check-in de hoje feito' : icon('clipboardCheck') + ' Check-in de hoje pendente'}</span>
       </div>
-    </div>` : `<div class="empty"><div class="big">🏋️</div><h3>Nenhum treino por aqui ainda</h3><p>Seu personal ainda não montou um treino para você. Fale com ele!</p><div class="btn-row" style="justify-content:center"><a class="btn" href="#/chat">💬 Falar com o personal</a></div></div>`}
+    </div>` : `<div class="empty"><div class="big">${icon('dumbbell')}</div><h3>Nenhum treino por aqui ainda</h3><p>Seu personal ainda não montou um treino para você. Fale com ele!</p><div class="btn-row" style="justify-content:center"><a class="btn" href="#/chat">${icon('chat')} Falar com o personal</a></div></div>`}
   ${workouts.length > 1 ? `<h3 class="section-title">Próximos treinos</h3>
     ${workouts.slice(1).map(w => `<div class="list-item" onclick="location.hash='#/execucao/${w.id}'">
-      <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercícios</div></div><span class="muted">›</span></div>`).join('')}` : ''}
+      <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercícios</div></div>${chev()}</div>`).join('')}` : ''}
   ${checkinCard(ck)}
   <h3 class="section-title">Seu progresso</h3>
   <div class="grid grid-2">
@@ -1544,7 +1608,7 @@ async function renderHomeAluno() {
     };
     try {
       const saved = await apiPost('/checkins', body);
-      toast(`Check-in registrado! 🔥 ${saved.streak} dia(s) seguidos.`);
+      toast(`Check-in registrado! ${saved.streak} dia(s) seguidos.`);
       route();
     } catch(err) { handleApiError(err); }
   });
@@ -1575,7 +1639,7 @@ async function renderExecucao(workoutId) {
   }
   const totalSets = state.exec.items.reduce((n,i)=>n+i.sets.length,0);
   view().innerHTML = `
-  <a href="#/home" class="small">‹ Voltar</a>
+  <a href="#/home" class="back-link">${icon('chevronLeft')} Voltar</a>
   <h1 style="margin-top:12px">${esc(w.name)}</h1>
   <p class="muted small">${state.exec.items.length} exercícios · ${totalSets} séries no total</p>
   <div class="progress"><i id="exec-progress" style="width:0%"></i></div>
@@ -1606,7 +1670,7 @@ async function renderExecucao(workoutId) {
     </div>`; }).join('')}
   </div>
   <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
-    <button class="btn btn-block" onclick="finishSession()">✅ Finalizar treino</button>
+    <button class="btn btn-block" onclick="finishSession()">${icon('check')} Finalizar treino</button>
   </div>`;
   updateExecProgress();
   resumeTimer();
@@ -1664,7 +1728,7 @@ window.startRest = function(seconds, itemIdx) {
     if (left <= 0) {
       stopRest(); beep();
       if (navigator.vibrate) navigator.vibrate([200,100,200]);
-      toast('Descanso terminado! Bora pra próxima série. 💪');
+      toast('Descanso terminado! Bora pra próxima série.');
       el.textContent = '--:--';
       return;
     }
@@ -1679,7 +1743,7 @@ function resumeTimer() {
   const left = Math.ceil((t.endAt - Date.now()) / 1000);
   if (left <= 0) {
     clearPersistedTimer();
-    toast('Seu descanso terminou enquanto você estava fora. 💪');
+    toast('Seu descanso terminou enquanto você estava fora.');
     return;
   }
   window.startRest(left, t.itemIdx);
@@ -1700,7 +1764,7 @@ window.finishSession = async function() {
     await apiPost('/sessions', payload);
     stopRest();
     clearExecDraft(state.exec.workoutId);
-    toast('Treino finalizado! Parabéns! 🎉');
+    toast('Treino finalizado! Parabéns!');
     location.hash = isTrainer() ? '#/resumo' : '#/home';
   } catch(e) {
     // Sem internet (ou servidor fora): o treino fica guardado no aparelho e
@@ -1730,7 +1794,7 @@ async function renderEvolucao() {
   const hist = (evo && evo.weightHistory) || [];
   const maxW = Math.max(...hist.map(h => Number(h.weightKg)||0), 1);
   view().innerHTML = `
-  ${!isSelf ? '<a href="#/aluno/' + sid + '" class="small">‹ Voltar para a ficha</a>' : ''}
+  ${!isSelf ? `<a href="#/aluno/${sid}" class="back-link">${icon('chevronLeft')} Voltar para a ficha</a>` : ''}
   <h1 style="margin-top:12px">Evolução${studentName ? ' — ' + esc(studentName) : ''}</h1>
   <h3 style="margin:16px 0 8px">Maior carga por exercício</h3>
   <div class="card">
@@ -1760,7 +1824,7 @@ async function renderAvaliacoes() {
     if (!isTrainer()) await loadStudents().catch(()=>{});
   } catch(e) { handleApiError(e); }
   view().innerHTML = `
-  ${!isSelf ? '<a href="#/aluno/' + sid + '" class="small">‹ Voltar para a ficha</a>' : ''}
+  ${!isSelf ? `<a href="#/aluno/${sid}" class="back-link">${icon('chevronLeft')} Voltar para a ficha</a>` : ''}
   <div class="page-head"><div><h1>Avaliações${studentName ? ' — ' + esc(studentName) : ''}</h1><p>Avaliação física e medidas.</p></div></div>
   ${isTrainer() ? `<div class="card"><h3>Nova avaliação</h3>
     <form id="assess-form">
@@ -1774,7 +1838,7 @@ async function renderAvaliacoes() {
       <div class="btn-row"><button class="btn" type="submit">Salvar avaliação</button></div>
     </form></div>` : ''}
   <h3 style="margin:16px 0 8px">Histórico</h3>
-  ${list.length === 0 ? '<div class="empty"><div class="big">📝</div><h3>Nenhuma avaliação ainda</h3><p>Registre a primeira avaliação para acompanhar a evolução.</p></div>' : ''}
+  ${list.length === 0 ? `<div class="empty"><div class="big">${icon('clipboardCheck')}</div><h3>Nenhuma avaliação ainda</h3><p>Registre a primeira avaliação para acompanhar a evolução.</p></div>` : ''}
   ${[...list].reverse().map(a => `<div class="card">
       <div style="display:flex;justify-content:space-between"><b>${fmtDate(a.date||a.createdAt)}</b><span class="badge">${a.weightKg} kg</span></div>
       <div class="kv"><span>Altura</span><b>${a.heightCm ? a.heightCm + ' cm' : '—'}</b></div>
@@ -1802,7 +1866,7 @@ async function renderFinanceiro() {
   const stuName = id => (state.students.find(s => String(s.id) === String(id)) || {}).name || 'Aluno';
   view().innerHTML = `
   <div class="page-head"><div><h1>Financeiro</h1><p>Recebimentos e cobranças dos seus alunos.</p></div>
-  <button class="btn btn-sm" onclick="openNewCharge()">+ Nova cobrança</button></div>
+  <button class="btn btn-sm" onclick="openNewCharge()">${icon('plus')} Nova cobrança</button></div>
   <div class="grid grid-3">
     <div class="card stat stat-card"><div class="num ok">${brl(t.receivedCents ?? t.received ?? 0)}</div><div class="lbl">Recebido</div></div>
     <div class="card stat stat-card"><div class="num">${brl(t.receivableCents ?? t.receivable ?? 0)}</div><div class="lbl">A receber</div></div>
@@ -1810,7 +1874,7 @@ async function renderFinanceiro() {
   </div>
   <p class="small muted">Taxas repassadas ao aluno na cobrança: Pix 1% + R$ 1,99 · cartão 4,99% + R$ 1,99.</p>
   <h3 style="margin:16px 0 8px">Cobranças</h3>
-  ${charges.length === 0 ? '<div class="empty"><div class="big">💰</div><h3>Nenhuma cobrança ainda</h3><p>Crie a primeira cobrança para um aluno.</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openNewCharge()">+ Nova cobrança</button></div></div>' : ''}
+  ${charges.length === 0 ? `<div class="empty"><div class="big">${icon('wallet')}</div><h3>Nenhuma cobrança ainda</h3><p>Crie a primeira cobrança para um aluno.</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openNewCharge()">${icon('plus')} Nova cobrança</button></div></div>` : ''}
   ${charges.map(c => `<div class="card">
       <div style="display:flex;justify-content:space-between;gap:10px">
         <div><b>${esc(c.description)}</b><div class="small muted">${esc(stuName(c.studentId))} · vencimento ${fmtDate(c.dueDate)} · ${c.method === 'card' || c.method === 'cartao' ? 'Cartão' : 'Pix'}</div></div>
@@ -1869,7 +1933,7 @@ async function renderAssinatura() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
   <div class="card transparency">
-    <h3>💎 Preço fechado, sem surpresa</h3>
+    <h3>${icon('gem')} Preço fechado, sem surpresa</h3>
     <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão, sem adicional por recurso e sem cobrança escondida. Todos os planos incluem biblioteca, montador, modelos, chat, check-in, assistente de IA e financeiro — o que muda é o limite de alunos.</p>
   </div>
   <div class="card">
@@ -1971,7 +2035,7 @@ async function renderAcademia() {
     view().innerHTML = `
     <div class="page-head"><div><h1>Academia</h1><p>Você faz parte de uma academia.</p></div></div>
     <div class="card">
-      <b>🏢 ${esc(data.manager.gym || 'Academia')}</b>
+      <b class="title-ico"><span class="ico-chip tone-neutral" style="width:38px;height:38px;border-radius:12px">${icon('building')}</span>${esc(data.manager.gym || 'Academia')}</b>
       <div class="kv"><span>Gerente</span><b>${esc(data.manager.name || '')}</b></div>
       <div class="kv"><span>E-mail do gerente</span><b>${esc(data.manager.email || '')}</b></div>
       <p class="small muted" style="margin-top:8px">Seus alunos e treinos continuam só seus. O gerente da academia acompanha apenas os totais da equipe.</p>
@@ -2014,7 +2078,7 @@ async function renderAcademia() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Academia</h1><p>Gestão da academia no plano Academia.</p></div></div>
   <div class="card">
-    <h3>🏢 O que é a gestão da academia?</h3>
+    <h3 class="title-ico"><span class="ico-chip tone-neutral" style="width:38px;height:38px;border-radius:12px">${icon('building')}</span>O que é a gestão da academia?</h3>
     <p class="small muted" style="margin:8px 0">Com o plano <b>Academia (R$ 99/mês)</b>, a academia paga uma assinatura só e o gerente vincula os personais da equipe pelo e-mail de cada um. O gerente acompanha quantos alunos cada personal tem e quanto a equipe já recebeu e ainda tem a receber — e cada personal continua com seu próprio login, vendo só os próprios alunos.</p>
     <p class="small muted">Você ainda não tem o plano Academia ativo. Ative o plano para vincular sua equipe.</p>
     <div class="btn-row"><a class="btn" href="#/assinatura">Ver plano Academia</a></div>
@@ -2055,12 +2119,12 @@ async function renderChatList() {
   try { convs = await apiGet('/chat'); } catch(e) { handleApiError(e); }
   view().innerHTML = `
   <div class="page-head"><div><h1>Chat</h1><p>Converse com seus alunos.</p></div></div>
-  ${convs.length === 0 ? `<div class="empty"><div class="big">💬</div><h3>Nenhum aluno ainda</h3><p>Cadastre um aluno para conversar com ele por aqui.</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openAddStudent()">+ Cadastrar aluno</button></div></div>` : ''}
+  ${convs.length === 0 ? `<div class="empty"><div class="big">${icon('chat')}</div><h3>Nenhum aluno ainda</h3><p>Cadastre um aluno para conversar com ele por aqui.</p><div class="btn-row" style="justify-content:center"><button class="btn" onclick="openAddStudent()">${icon('plus')} Cadastrar aluno</button></div></div>` : ''}
   ${convs.map(c => `<div class="list-item" onclick="location.hash='#/chat/${c.student.id}'">
       <div class="avatar">${esc(initials(c.student.name))}</div>
       <div class="grow"><div class="t">${esc(c.student.name)} ${c.unread ? `<span class="nav-badge">${c.unread}</span>` : ''}</div>
       <div class="s">${c.lastMessage ? esc(c.lastMessage.body) : 'Nenhuma mensagem ainda'}</div></div>
-      <span class="muted">›</span></div>`).join('')}`;
+      ${chev()}</div>`).join('')}`;
 }
 
 async function renderChatConversation(sid) {
@@ -2070,8 +2134,8 @@ async function renderChatConversation(sid) {
     else { const me = await apiGet('/auth/me'); trainerName = (me.trainer && me.trainer.name) || 'Personal'; }
   } catch(e) { handleApiError(e); return; }
   view().innerHTML = `
-  ${isTrainer() ? '<a href="#/chat" class="small">‹ Voltar para conversas</a>' : ''}
-  <div class="page-head" style="margin-top:12px"><div><h1>💬 ${isTrainer() ? esc(student.name) : esc(trainerName)}</h1><p>${isTrainer() ? esc(student.email||'') : 'Converse com seu personal'}</p></div></div>
+  ${isTrainer() ? `<a href="#/chat" class="back-link">${icon('chevronLeft')} Voltar para conversas</a>` : ''}
+  <div class="page-head" style="margin-top:12px"><div><h1 class="title-ico"><span class="ico-chip">${icon('chat')}</span>${isTrainer() ? esc(student.name) : esc(trainerName)}</h1><p>${isTrainer() ? esc(student.email||'') : 'Converse com seu personal'}</p></div></div>
   <div class="chat-box" id="chat-box"><p class="muted small" style="text-align:center">Carregando…</p></div>
   <div class="chat-input-row">
     <input id="chat-input" type="text" maxlength="1000" placeholder="Escreva sua mensagem…" autocomplete="off">
@@ -2083,7 +2147,7 @@ async function renderChatConversation(sid) {
       const box = $('#chat-box');
       if (!box) return;
       box.innerHTML = msgs.length === 0
-        ? '<div class="empty"><div class="big">💬</div><h3>Nenhuma mensagem ainda</h3><p>Comece a conversa aqui.</p></div>'
+        ? `<div class="empty"><div class="big">${icon('chat')}</div><h3>Nenhuma mensagem ainda</h3><p>Comece a conversa aqui.</p></div>`
         : msgs.map(m => {
             const mine = (isTrainer() && m.senderType === 'trainer') || (!isTrainer() && m.senderType === 'student');
             return `<div class="msg ${mine ? 'mine' : 'theirs'}"><div>${esc(m.body)}</div><div class="msg-time">${fmtDateTime(m.createdAt)}${mine ? (m.read ? ' · ✓✓' : ' · ✓') : ''}</div></div>`;
@@ -2122,8 +2186,8 @@ function checkinCard(ck) {
   return `
   <div class="card" style="border-color:var(--red)">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
-      <div><h3>✅ Check-in do dia</h3><p class="small muted">Registre como foi seu dia — vale para a sua sequência.</p></div>
-      <div class="streak" title="Dias seguidos de check-in">🔥 ${streak} dia${streak === 1 ? '' : 's'}</div>
+      <div><h3 class="title-ico"><span class="ico-chip tone-green" style="width:38px;height:38px;border-radius:12px">${icon('checkCircle')}</span>Check-in do dia</h3><p class="small muted">Registre como foi seu dia — vale para a sua sequência.</p></div>
+      <div class="streak" title="Dias seguidos de check-in">${icon('flame')} ${streak} dia${streak === 1 ? '' : 's'}</div>
     </div>
     <form id="checkin-form">
       <div class="check-row" style="margin-top:10px">
@@ -2168,13 +2232,13 @@ function assistantMsgHtml(m) {
   }
   html += `<div style="margin-top:6px">${esc(m.text).replace(/\n\n/g, '<br><br>').replace(/\n/g, '<br>')}</div>`;
   if (m.exercise && m.exercise.youtubeUrl) {
-    html += `<div style="margin-top:8px"><a href="${esc(m.exercise.youtubeUrl)}" target="_blank" rel="noopener">▶ Assistir ao vídeo no YouTube</a> · <a href="#/exercicio/${m.exercise.id}">Ver exercício no app</a></div>`;
+    html += `<div style="margin-top:8px"><a href="${esc(m.exercise.youtubeUrl)}" target="_blank" rel="noopener">${icon('play')} Assistir ao vídeo no YouTube</a> · <a href="#/exercicio/${m.exercise.id}">Ver exercício no app</a></div>`;
   }
   if (m.variants && m.variants.length) {
     html += `<div class="small muted" style="margin-top:8px">Também na biblioteca: ${m.variants.map(v => esc(v)).join(', ')}</div>`;
   }
   if (m.suggestChat) {
-    html += `<div class="btn-row"><a class="btn btn-sm" href="#/chat">💬 Perguntar ao personal</a></div>`;
+    html += `<div class="btn-row"><a class="btn btn-sm" href="#/chat">${icon('chat')} Perguntar ao personal</a></div>`;
   }
   html += '</div>';
   return html;
@@ -2204,7 +2268,7 @@ window.askAssistant = async function(q) {
 async function renderAssistente() {
   const chips = isTrainer() ? ASSISTANT_CHIPS_TRAINER : ASSISTANT_CHIPS_STUDENT;
   view().innerHTML = `
-  <div class="page-head"><div><h1>🤖 Assistente TT</h1><p>${isTrainer() ? 'Dúvidas rápidas sobre exercícios e treino.' : 'Tire dúvidas sobre exercícios, treino e o app.'}</p></div></div>
+  <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>${isTrainer() ? 'Dúvidas rápidas sobre exercícios e treino.' : 'Tire dúvidas sobre exercícios, treino e o app.'}</p></div></div>
   <div class="chat-box" id="assistant-box" style="max-height:52vh"></div>
   <div class="sugg-row">${chips.map(c => `<button class="chip" data-q="${esc(c)}" onclick="askAssistant(this.dataset.q)">${esc(c)}</button>`).join('')}</div>
   <div class="chat-input-row">
