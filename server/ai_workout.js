@@ -366,6 +366,16 @@ function generate(input, exercises) {
     prevUsed = used;
   }
 
+  // Avisos de restrição com a voz zoeira da casa (claros, mas engraçados).
+  const RESTRICTION_LINES = {
+    joelho: 'Troquei os exercícios pesados de perna por opções mais leves. Seu joelho mandou agradecer.',
+    lombar: 'Tirei os levantamentos pesados que castigam a lombar. Ela agradece em silêncio.',
+    ombro: 'Desenvolvimento e elevação lateral saíram do plano. Seu ombro ganhou folga.',
+  };
+  for (const r of restrictions) {
+    if (RESTRICTION_LINES[r]) warnings.unshift(RESTRICTION_LINES[r]);
+  }
+
   return {
     goal: input.goal,
     goalLabel: goal.label,
