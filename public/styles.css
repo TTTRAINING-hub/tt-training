@@ -581,3 +581,6 @@ input[type=checkbox]{accent-color:var(--red)}
   .quick-card{padding:13px 12px;gap:11px}
   .ico-chip{width:42px;height:42px}
 }
+
+/* grade de 3 campos (formulário da IA de dieta) */
+.mini{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:10px}
