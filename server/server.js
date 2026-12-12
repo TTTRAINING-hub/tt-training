@@ -2,7 +2,7 @@
 //
 //  - Sem DATABASE_URL: usa SQLite local (data/tt-training.db), sem instalar nada.
 //  - Com DATABASE_URL: usa PostgreSQL (Supabase, gratuito).
-// Na inicialização, cria as tabelas e semeia o catálogo (120 exercícios) e os
+// Na inicialização, cria as tabelas e semeia o catálogo (504 exercícios) e os
 // 5 modelos de treino a partir de ./data/*.json (idempotente).
 
 const express = require('express');
