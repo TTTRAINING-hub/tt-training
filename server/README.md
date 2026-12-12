@@ -16,7 +16,7 @@ node server.js
 Na primeira inicialização o servidor:
 
 1. Cria todas as tabelas (se ainda não existirem).
-2. Semeia o catálogo com os **120 exercícios** de `data/exercises.json` e os
+2. Semeia o catálogo com os **504 exercícios** de `data/exercises.json` e os
    **5 modelos de treino** de `data/templates.json` (idempotente, por id).
 3. Sobe em `http://localhost:3000` (ou na porta da variável `PORT`).
 
@@ -117,5 +117,5 @@ Erros sempre no formato `{ "error": "CODIGO", "message": "mensagem em pt-BR" }`.
 - `plans.js` — planos, preços, taxas e cálculo de entitlement.
 - `routes.js` — todas as rotas da API.
 - `seed.js` — DDL das tabelas + semeadura do catálogo e dos modelos.
-- `data/exercises.json` — 120 exercícios com vídeo do YouTube.
+- `data/exercises.json` — 504 exercícios com vídeo do YouTube.
 - `data/templates.json` — 5 modelos de treino prontos.
