@@ -1,6 +1,6 @@
 // ai_workout.js — IA que monta o treino (motor por regras, custo zero).
 //
-// Sem API externa, sem chave: usa o catálogo de 120 exercícios e monta a
+// Sem API externa, sem chave: usa o catálogo de 504 exercícios e monta a
 // divisão por frequência, séries/reps/descanso por objetivo, respeitando
 // equipamento, nível e restrições do aluno. Um LLM real pode plugar depois
 // no lugar de generate(), mantendo o mesmo contrato de entrada/saída.
@@ -42,7 +42,7 @@ const EQUIPMENT_ALLOWED = {
 // ------------------------------------------------------------------ classificação
 // O catálogo não guarda equipamento/nível, então a classificação é por nome
 // (regras por palavra-chave + uma tabela de exceções por id). Cobertura
-// verificada contra os 120 exercícios do catálogo.
+// verificada contra os 504 exercícios do catálogo.
 
 // Exceções por id (nome ambíguo ou sem palavra-chave de equipamento).
 const EQUIPMENT_OVERRIDE = {
@@ -76,12 +76,12 @@ const EQUIPMENT_OVERRIDE = {
 function classifyEquipment(ex) {
   if (EQUIPMENT_OVERRIDE[ex.id]) return EQUIPMENT_OVERRIDE[ex.id];
   const n = ' ' + norm(ex.name) + ' ';
-  if (n.includes(' barra fixa ')) return 'corporal';
   if (/maquina|smith|leg press|peck deck|hack|cadeira|mesa flexora/.test(n)) return 'maquina';
+  if (n.includes(' barra fixa ')) return 'corporal';
   if (/polia|cabo|crossover|pulldown/.test(n)) return 'cabo';
   if (/halter/.test(n)) return 'halter';
   if (/barra/.test(n)) return 'barra';
-  if (/flexao|prancha|abdominal|mergulho|quatro apoios|isometrico|alongamento|mobilidade|gato vaca|remada invertida|hiperextensao|elevacao de pernas suspenso|dead bug|canivete|bicicleta|crunch|obliquo|infra|supra|afundo reverso|passada/.test(n)) return 'corporal';
+  if (/flexao|prancha|abdominal|mergulho|quatro apoios|isometric[oa]|alongamento|mobilidade|gato vaca|remada invertida|hiperextensao|elevacao de pernas suspenso|dead bug|canivete|bicicleta|crunch|obliquo|infra|supra|afundo reverso|passada/.test(n)) return 'corporal';
   return ex.type === 'mobilidade' || ex.type === 'isométrico' ? 'corporal' : 'halter';
 }
 
