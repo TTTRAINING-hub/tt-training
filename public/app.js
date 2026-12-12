@@ -1069,6 +1069,49 @@ const AI_RESTRICTIONS = [
   { id:'ombro', label:'Ombro' },
 ];
 const AI_FOCUS = ['', 'Glúteos', 'Peitoral', 'Costas', 'Quadríceps', 'Bíceps'];
+// Voz zoeira das IAs que montam treino e dieta: só microcopy (carregamento,
+// apresentação, sucesso) — o conteúdo do treino/dieta continua sério.
+const AI_FUNNY = {
+  loadingWorkout: [
+    'Consultando os deuses da hipertrofia…',
+    'Negociando com a preguiça do aluno…',
+    'Separando os exercícios que fazem chorar (de alegria)…',
+    'Montando o treino e fingindo que foi fácil…',
+  ],
+  loadingDiet: [
+    'Consultando os deuses da marmita…',
+    'Pesando o frango com a balança da justiça…',
+    'Negociando com a vontade de pizza do aluno…',
+    'Montando o prato e fingindo que foi fácil…',
+  ],
+  previewWorkout: [
+    'Pronto. Agora a parte difícil é o aluno aparecer na academia.',
+    'Treino montado. A preguiça que lute.',
+    'Pronto! Se o aluno reclamar, fala que foi a IA. Eu aguento.',
+  ],
+  previewDiet: [
+    'Plano montado. Agora é o aluno e a marmita, sem desculpa.',
+    'Pronto. O frango já foi avisado.',
+    'Dieta pronta! Se o aluno reclamar do brócolis, fala que foi a IA.',
+  ],
+  appliedWorkout: [
+    'Treino aplicado! Agora é com o aluno e a gravidade.',
+    'Aplicado! A preguiça perdeu essa rodada.',
+  ],
+  appliedDiet: [
+    'Plano no ar! Que comece a era da marmita.',
+    'Aplicado! O aluno que lute (com o brócolis).',
+  ],
+};
+const aiFunnyLast = {};
+function aiFunny(kind) {
+  const lines = AI_FUNNY[kind] || [];
+  if (!lines.length) return '';
+  let idx = Math.floor(Math.random() * lines.length);
+  if (lines.length > 1 && idx === aiFunnyLast[kind]) idx = (idx + 1) % lines.length;
+  aiFunnyLast[kind] = idx;
+  return lines[idx];
+}
 let aiForm = { studentId:'', goal:'hipertrofia', level:'iniciante', days:3, minutes:60, equipment:'academia', restrictions:[], focus:'' };
 let aiResult = null;
 let aiBusy = false;
@@ -1145,7 +1188,7 @@ window.generateAI = async function() {
   if (aiBusy) return;
   aiBusy = true;
   const btn = $('#ai-generate');
-  if (btn) { btn.classList.add('loading'); btn.disabled = true; }
+  if (btn) { btn.classList.add('loading'); btn.disabled = true; btn.textContent = aiFunny('loadingWorkout'); }
   try {
     aiResult = await apiPost('/ai/workout', {
       studentId, goal: f.goal, level: f.level, daysPerWeek: f.days,
@@ -1153,7 +1196,7 @@ window.generateAI = async function() {
       restrictions: f.restrictions, focus: f.focus,
     });
     renderAIPreview();
-    toast('Treino gerado pela IA! Revise e aplique ao aluno.');
+    toast(aiFunny('previewWorkout'));
   } catch(e) { handleApiError(e); }
   finally { aiBusy = false; }
 };
@@ -1165,7 +1208,8 @@ function renderAIPreview() {
   view().innerHTML = `
   <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="aiResult=null;renderAI()">${icon('chevronLeft')} Voltar e gerar outro</button></div>
   <div class="page-head" style="margin-top:12px"><div><h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Treino gerado pela IA</h1>
-  <p>${esc(student ? student.name : '')} · ${esc(r.goalLabel || '')} · ${r.daysPerWeek}x por semana · ${r.sessionMinutes} min por sessão · ${esc(r.equipmentLabel || '')}</p></div></div>
+  <p>${esc(student ? student.name : '')} · ${esc(r.goalLabel || '')} · ${r.daysPerWeek}x por semana · ${r.sessionMinutes} min por sessão · ${esc(r.equipmentLabel || '')}</p>
+  <p class="small" style="color:var(--gold,#FFC95C);font-weight:600">${esc(aiFunny('previewWorkout'))}</p></div></div>
   ${r.warnings && r.warnings.length ? `<div class="card warn-card"><h3>${icon('alert')} Ajustes feitos pela IA</h3>${r.warnings.map(w=>`<p class="small muted">${esc(w)}</p>`).join('')}</div>` : ''}
   ${r.workouts.map((w, wi) => `
     <div class="card">
@@ -1256,7 +1300,7 @@ window.applyAI = async function() {
   }
   aiBusy = false;
   if (ok === r.workouts.length) {
-    toast(`${ok} treino(s) aplicado(s) ao aluno!`);
+    toast(`${ok} treino(s) aplicado(s) ao aluno! ${aiFunny('appliedWorkout')}`);
     const sid = r.studentId;
     aiResult = null;
     location.hash = '#/aluno/' + sid;
@@ -1286,6 +1330,20 @@ const DIET_NOTE = 'Este plano alimentar é uma sugestão do seu personal e não 
 let dietFoods = [];
 let dietPlansCache = null;   // {templates, plans} do personal
 let dietEditor = null;       // plano em edição {id, name, goal, targetKcal, meals:[{name, items:[{food, grams}]}]}
+let dietAIShow = false;      // formulário da IA que monta a dieta aberto
+let dietAIResult = null;     // prévia gerada pela IA (sem salvar)
+let dietAIBusy = false;
+let dietAIForm = { studentId:'', goal:'emagrecimento', sex:'feminino', weightKg:'', heightCm:'', age:'', activity:'moderado', mealsPerDay:5, restrictions:[], avoid:'' };
+const DIET_AI_ACTIVITY = [
+  { id:'sedentario', label:'Sedentário' }, { id:'leve', label:'Leve (1–3x/sem)' },
+  { id:'moderado', label:'Moderado (3–5x/sem)' }, { id:'alto', label:'Alto (6–7x/sem)' },
+  { id:'atleta', label:'Atleta' },
+];
+const DIET_AI_RESTRICTIONS = [
+  { id:'sem_lactose', label:'Sem lactose' }, { id:'vegetariano', label:'Vegetariano' },
+  { id:'vegano', label:'Vegano' }, { id:'sem_gluten', label:'Sem glúten' },
+];
+
 
 async function loadDietFoods() {
   if (!dietFoods.length) {
@@ -1331,6 +1389,8 @@ async function renderDieta() {
 
 async function renderDietaTrainer() {
   if (dietEditor) return renderDietaEditor();
+  if (dietAIResult) return renderDietaAIPreview();
+  if (dietAIShow) return renderDietaAIForm();
   view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p class="muted">Carregando…</p>`;
   try {
     await loadDietFoods();
@@ -1342,6 +1402,12 @@ async function renderDietaTrainer() {
   view().innerHTML = `
   <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p>Planos alimentares para seus alunos, com check-in por refeição e aderência.</p></div></div>
   <div class="diet-note">${icon('info')}<span>${DIET_NOTE}</span></div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+      <div><h3>${icon('zap')} Montar com IA</h3><p class="small muted">Informe objetivo, peso, altura e rotina do aluno: a IA calcula a meta e monta o plano em segundos. Você revisa e ajusta antes de aplicar.</p></div>
+    </div>
+    <div class="btn-row"><button class="btn" onclick="dietAIShow=true;renderDietaTrainer()">${icon('sparkles')} Montar dieta com IA</button></div>
+  </div>
   <h3 class="section-title">Modelos prontos</h3>
   <p class="section-sub">Toque em "Usar modelo" para copiar o modelo e ajustar para um aluno.</p>
   ${templates.map(t => `<div class="card">
@@ -1509,6 +1575,187 @@ function renderDietaEditor() {
     <button class="btn btn-ghost" onclick="dietEditor=null;renderDietaTrainer()">Cancelar</button>
   </div>`;
 }
+
+/* ---- IA que monta a dieta: formulário -> prévia -> salvar/atribuir ---- */
+async function renderDietaAIForm() {
+  view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Montar dieta com IA</h1><p class="muted">Carregando…</p>`;
+  try { await loadDietFoods(); await loadStudents(); } catch(e) { handleApiError(e); return; }
+  const f = dietAIForm;
+  const actives = state.students.filter(s => s.active !== false);
+  view().innerHTML = `
+  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="dietAIShow=false;renderDietaTrainer()">${icon('chevronLeft')} Voltar para planos</button></div>
+  <div class="page-head" style="margin-top:12px"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('zap')}</span>Montar dieta com IA</h1>
+  <p>A IA calcula a meta de calorias e macros do aluno e monta o plano com alimentos da base. Você revisa, troca o que quiser e só então aplica.</p></div></div>
+  <div class="diet-note">${icon('info')}<span>${DIET_NOTE}</span></div>
+  <div class="card">
+    <label for="dai-student">Aluno</label>
+    <select id="dai-student"><option value="">Selecione o aluno…</option>
+      ${actives.map(s=>`<option value="${s.id}" ${String(f.studentId)===String(s.id)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
+    <label>Objetivo</label>
+    <div class="chips" id="dai-goal-chips">${DIET_GOALS.filter(g=>g.id!=='personalizado').map(g=>`<button class="chip ${f.goal===g.id?'active':''}" data-v="${g.id}">${g.label}</button>`).join('')}</div>
+    <label>Sexo</label>
+    <div class="chips" id="dai-sex-chips">
+      <button class="chip ${f.sex==='feminino'?'active':''}" data-v="feminino">Feminino</button>
+      <button class="chip ${f.sex==='masculino'?'active':''}" data-v="masculino">Masculino</button>
+    </div>
+    <div class="mini">
+      <div><label for="dai-weight">Peso (kg)</label><input id="dai-weight" type="number" min="30" max="300" step="0.5" placeholder="Ex.: 70" value="${esc(f.weightKg)}"></div>
+      <div><label for="dai-height">Altura (cm)</label><input id="dai-height" type="number" min="120" max="230" step="1" placeholder="Ex.: 165" value="${esc(f.heightCm)}"></div>
+      <div><label for="dai-age">Idade</label><input id="dai-age" type="number" min="10" max="100" step="1" placeholder="Ex.: 32" value="${esc(f.age)}"></div>
+    </div>
+    <label>Nível de atividade</label>
+    <div class="chips" id="dai-activity-chips">${DIET_AI_ACTIVITY.map(a=>`<button class="chip ${f.activity===a.id?'active':''}" data-v="${a.id}">${a.label}</button>`).join('')}</div>
+    <label>Refeições por dia</label>
+    <div class="chips" id="dai-meals-chips">${[3,4,5,6].map(n=>`<button class="chip ${f.mealsPerDay===n?'active':''}" data-v="${n}">${n} refeições</button>`).join('')}</div>
+    <label>Restrições (toque para marcar)</label>
+    <div class="chips" id="dai-restr-chips">${DIET_AI_RESTRICTIONS.map(r=>`<button class="chip ${f.restrictions.includes(r.id)?'active':''}" data-v="${r.id}">${r.label}</button>`).join('')}</div>
+    <label for="dai-avoid">Alimentos a evitar (opcional, separados por vírgula)</label>
+    <input id="dai-avoid" type="text" placeholder="Ex.: banana, atum, brócolis" value="${esc(f.avoid)}">
+    <div class="btn-row"><button class="btn btn-block" id="dai-generate" onclick="generateDietAI()">${icon('sparkles')} Gerar dieta com IA</button></div>
+    <p class="small muted" style="margin-top:10px">A meta usa a fórmula de Mifflin-St Jeor com o nível de atividade e o ajuste do objetivo. Nada vai pro aluno sem a sua aprovação.</p>
+  </div>`;
+  bindChipRow('#dai-goal-chips', v => { dietAIForm.goal = v; });
+  bindChipRow('#dai-sex-chips', v => { dietAIForm.sex = v; });
+  bindChipRow('#dai-activity-chips', v => { dietAIForm.activity = v; });
+  bindChipRow('#dai-meals-chips', v => { dietAIForm.mealsPerDay = Number(v); });
+  bindChipRow('#dai-restr-chips', (v, on) => {
+    dietAIForm.restrictions = on
+      ? [...dietAIForm.restrictions, v]
+      : dietAIForm.restrictions.filter(r => r !== v);
+  }, true);
+  $('#dai-student').addEventListener('change', e => { dietAIForm.studentId = e.target.value; });
+}
+
+window.generateDietAI = async function() {
+  const f = dietAIForm;
+  const studentId = ($('#dai-student') || {}).value || f.studentId;
+  if (!studentId) { toast('Selecione o aluno.', 'err'); return; }
+  f.studentId = studentId;
+  f.weightKg = ($('#dai-weight') || {}).value || '';
+  f.heightCm = ($('#dai-height') || {}).value || '';
+  f.age = ($('#dai-age') || {}).value || '';
+  f.avoid = ($('#dai-avoid') || {}).value || '';
+  if (!f.weightKg || !f.heightCm || !f.age) { toast('Informe peso, altura e idade do aluno.', 'err'); return; }
+  if (dietAIBusy) return;
+  dietAIBusy = true;
+  const btn = $('#dai-generate');
+  if (btn) { btn.classList.add('loading'); btn.disabled = true; btn.textContent = aiFunny('loadingDiet'); }
+  try {
+    dietAIResult = await apiPost('/ai/diet', {
+      studentId, goal: f.goal, sex: f.sex,
+      weightKg: Number(f.weightKg), heightCm: Number(f.heightCm), age: Number(f.age),
+      activity: f.activity, mealsPerDay: f.mealsPerDay, restrictions: f.restrictions,
+      avoidFoods: f.avoid.split(',').map(x => x.trim()).filter(Boolean),
+    });
+    renderDietaAIPreview();
+    toast(aiFunny('previewDiet'));
+  } catch(e) { handleApiError(e); if (btn) { btn.classList.remove('loading'); btn.disabled = false; } }
+  finally { dietAIBusy = false; }
+};
+
+function dietAIMealTotalsText(m) {
+  const t = dietSumMacros((m.items||[]).map(it => dietItemMacros(it.food, it.grams)));
+  return `${Math.round(t.kcal)} kcal · P ${t.protein}g · C ${t.carbs}g · G ${t.fat}g`;
+}
+function renderDietaAIPreview() {
+  const r = dietAIResult;
+  const totals = dietPlanTotals(r);
+  view().innerHTML = `
+  <div class="btn-row" style="margin-top:0"><button class="btn btn-ghost btn-sm" onclick="dietAIResult=null;renderDietaTrainer()">${icon('chevronLeft')} Voltar e gerar outro</button></div>
+  <div class="page-head" style="margin-top:12px"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('zap')}</span>Dieta gerada pela IA</h1>
+  <p>${esc(r.studentName || '')} · ${esc(r.goalLabel || '')} · meta de ${r.targetKcal} kcal/dia · ${r.meals.length} refeições</p>
+  <p class="small" style="color:var(--gold);font-weight:600">${esc(aiFunny('previewDiet'))}</p></div></div>
+  <div class="diet-note">${icon('info')}<span>${DIET_NOTE}</span></div>
+  <div class="card" style="border-color:var(--red)"><h3>Totais do dia</h3>${dietMacroGrid(totals, r.targetKcal)}
+    <p class="small muted">Meta de macros: P ${r.macrosTarget.protein}g · C ${r.macrosTarget.carbs}g · G ${r.macrosTarget.fat}g · gasto estimado ${r.tdee} kcal/dia (basal ${r.bmr})</p>
+    <label for="dai-plan-name">Nome do plano</label>
+    <input id="dai-plan-name" type="text" value="${esc(r.name)}">
+  </div>
+  ${r.warnings && r.warnings.length ? `<div class="card warn-card"><h3>${icon('alert')} Ajustes feitos pela IA</h3>${r.warnings.map(w=>`<p class="small muted">${esc(w)}</p>`).join('')}</div>` : ''}
+  <datalist id="diet-foods-list">${dietFoods.map(f=>`<option value="${esc(f.name)}">`).join('')}</datalist>
+  ${r.meals.map((m, mi) => `
+    <div class="card">
+      <h3>${esc(m.name)}</h3>
+      <div id="dai-meal-totals-${mi}" class="small muted" style="margin-top:6px">${dietAIMealTotalsText(m)}</div>
+      ${(m.items||[]).map((it, ii) => `
+        <div class="food-row">
+          <input type="text" list="diet-foods-list" value="${esc(it.food)}" data-m="${mi}" data-i="${ii}" onchange="dietAIItemFood(this)" aria-label="Alimento">
+          <input type="number" min="1" max="2000" step="5" value="${it.grams}" data-m="${mi}" data-i="${ii}" onchange="dietAIItemGrams(this)" aria-label="Gramas"> g
+          <button class="icon-btn" title="Trocar alimento" onclick="dietAISwap(${mi},${ii})">${icon('swap')}</button>
+          <button class="icon-btn" title="Remover alimento" onclick="dietAIRemoveItem(${mi},${ii})">${icon('x')}</button>
+        </div>`).join('')}
+    </div>`).join('')}
+  <div class="btn-row" style="position:sticky;bottom:76px;background:var(--bg);padding:12px 0">
+    <button class="btn" style="flex:1" id="dai-apply" onclick="applyDietAI(true)">Salvar e atribuir ao aluno</button>
+    <button class="btn btn-ghost" onclick="applyDietAI(false)">Só salvar</button>
+    <button class="btn btn-ghost" onclick="dietAIToEditor()">Ajustar no editor</button>
+  </div>`;
+}
+function dietAIRefreshTotals() {
+  const r = dietAIResult;
+  if (!r) return;
+  renderDietaAIPreview();
+}
+window.dietAIItemFood = function(el) {
+  const { m, i } = el.dataset;
+  dietAIResult.meals[+m].items[+i].food = el.value;
+  dietAIRefreshTotals();
+};
+window.dietAIItemGrams = function(el) {
+  const { m, i } = el.dataset;
+  dietAIResult.meals[+m].items[+i].grams = Number(el.value) || 0;
+  dietAIRefreshTotals();
+};
+window.dietAIRemoveItem = function(mi, ii) {
+  if (dietAIResult.meals[mi].items.length <= 1) { toast('A refeição precisa de ao menos um alimento.', 'err'); return; }
+  dietAIResult.meals[mi].items.splice(ii, 1);
+  renderDietaAIPreview();
+};
+window.dietAISwap = function(mi, ii) {
+  const item = dietAIResult.meals[mi].items[ii];
+  openModal(`<h3>Trocar alimento</h3><p class="small muted">No lugar de ${esc(item.food)} (${item.grams} g):</p>
+    <input class="search" id="dai-swap-search" type="search" placeholder="Buscar alimento…">
+    <div id="dai-swap-list"></div>`);
+  const renderList = q => {
+    const qq = (q || '').toLowerCase();
+    const res = dietFoods.filter(f => f.name !== item.food && (!qq || f.name.toLowerCase().includes(qq))).slice(0, 20);
+    $('#dai-swap-list').innerHTML = res.map(f => `<div class="list-item" onclick="dietAIDoSwap(${mi},${ii},'${esc(f.name).replace(/'/g, "\\'")}')"><div class="grow"><div class="t">${esc(f.name)}</div><div class="s">${f.kcal} kcal · P ${f.protein}g · C ${f.carbs}g · G ${f.fat}g (100 g)</div></div>${chev()}</div>`).join('') || '<p class="muted small">Nenhum alimento encontrado.</p>';
+  };
+  renderList('');
+  $('#dai-swap-search').addEventListener('input', e => renderList(e.target.value));
+};
+window.dietAIDoSwap = function(mi, ii, foodName) {
+  dietAIResult.meals[mi].items[ii].food = foodName;
+  closeModal(); renderDietaAIPreview(); toast(foodName + ' entrou no lugar.');
+};
+window.dietAIToEditor = function() {
+  const r = dietAIResult;
+  dietEditor = {
+    id: null, name: ($('#dai-plan-name') || {}).value || r.name, goal: r.goal, targetKcal: r.targetKcal,
+    meals: r.meals.map(m => ({ name: m.name, items: m.items.map(it => ({ food: it.food, grams: it.grams })) })),
+  };
+  dietAIResult = null; dietAIShow = false;
+  renderDietaEditor();
+};
+window.applyDietAI = async function(assign) {
+  const r = dietAIResult;
+  if (!r || dietAIBusy) return;
+  const name = (($('#dai-plan-name') || {}).value || r.name).trim();
+  dietAIBusy = true;
+  const btn = $('#dai-apply');
+  if (btn) { btn.classList.add('loading'); btn.disabled = true; }
+  try {
+    const plan = await apiPost('/diet/plans', {
+      name, goal: r.goal, targetKcal: r.targetKcal,
+      meals: r.meals.map(m => ({ name: m.name, items: m.items.map(it => ({ food: it.food, grams: it.grams })) })),
+    });
+    if (assign) await apiPost('/diet/assign', { planId: plan.id, studentId: r.studentId });
+    dietAIResult = null; dietAIShow = false; dietPlansCache = null;
+    toast(assign ? `Plano atribuído ao aluno! ${aiFunny('appliedDiet')}` : 'Plano alimentar salvo!');
+    renderDietaTrainer();
+  } catch(e) { handleApiError(e); renderDietaAIPreview(); }
+  finally { dietAIBusy = false; }
+};
 
 async function renderDietaAluno() {
   view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p class="muted">Carregando…</p>`;
