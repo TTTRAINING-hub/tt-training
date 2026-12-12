@@ -1,8 +1,11 @@
 // seed.js — Criação das tabelas e semeadura inicial do TT Training.
 //
 // Idempotente: pode rodar a cada inicialização do servidor. Os exercícios do
-// catálogo (120) e os modelos de treino (5) vêm dos arquivos JSON em ./data
-// e são inseridos por id — se já existirem, nada muda.
+// catálogo e os modelos de treino (5) vêm dos arquivos JSON em ./data.
+// Exercício do catálogo já presente (mesmo nome, sem dono) não é duplicado;
+// os que faltam são inseridos — com o id do JSON se estiver livre, ou com
+// id automático se um exercício criado por personal já ocupou aquele id.
+// Substituições de vídeo por personal (exercise_overrides) nunca são tocadas.
 
 const fs = require('fs');
 const path = require('path');
@@ -217,20 +220,33 @@ function loadJson(file) {
   return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8'));
 }
 
-// Semeia exercícios e modelos a partir dos JSONs. Idempotente, por id.
+// Semeia exercícios e modelos a partir dos JSONs. Idempotente: exercício do
+// catálogo já presente (mesmo nome, sem dono) é pulado; os que faltam entram
+// com o id do JSON se livre, senão com id automático (um exercício criado por
+// personal pode ter ocupado o id). Nada existente é alterado ou apagado.
 async function seedCatalog() {
   const exercises = loadJson('exercises.json');
   const templates = loadJson('templates.json');
 
-  const insertExercise = isPostgres
+  const existing = await query('SELECT id, name, group_name, created_by_trainer_id FROM exercises');
+  const takenIds = new Set(existing.map((r) => Number(r.id)));
+  // Chave nome+grupo: o catálogo tem nomes repetidos em grupos diferentes
+  // (ex.: Agachamento búlgaro em Quadríceps e Glúteos) e todos devem entrar.
+  const catalogKeys = new Set(
+    existing.filter((r) => r.created_by_trainer_id == null).map((r) => r.name + '|' + r.group_name)
+  );
+
+  const insertWithId = isPostgres
     ? `INSERT INTO exercises (id, name, group_name, type, video_title, channel, youtube_url, video_id, shorts, note, created_by_trainer_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL) ON CONFLICT (id) DO NOTHING`
     : `INSERT OR IGNORE INTO exercises (id, name, group_name, type, video_title, channel, youtube_url, video_id, shorts, note, created_by_trainer_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL)`;
+  const insertAutoId = `INSERT INTO exercises (name, group_name, type, video_title, channel, youtube_url, video_id, shorts, note, created_by_trainer_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)`;
 
   for (const ex of exercises) {
-    await run(insertExercise, [
-      ex.id,
+    if (catalogKeys.has(ex.name + '|' + ex.group)) continue;
+    const fields = [
       ex.name,
       ex.group,
       ex.type || null,
@@ -240,7 +256,14 @@ async function seedCatalog() {
       ex.videoId || null,
       Boolean(ex.shorts),
       ex.note || null,
-    ]);
+    ];
+    if (ex.id != null && !takenIds.has(Number(ex.id))) {
+      await run(insertWithId, [ex.id, ...fields]);
+      takenIds.add(Number(ex.id));
+    } else {
+      await run(insertAutoId, fields);
+    }
+    catalogKeys.add(ex.name + '|' + ex.group);
   }
 
   // Mantém a sequência de ids do Postgres acima do maior id semeado.
