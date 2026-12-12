@@ -4,7 +4,7 @@
 const API = '/api';
 const GROUPS = ['Peitoral','Costas','Quadríceps','Posterior de coxa','Glúteos','Ombros','Bíceps','Tríceps','Abdômen','Panturrilha','Mobilidade'];
 const PLANS_FALLBACK = [
-  { id:'gratis', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Biblioteca com 120 exercícios','Montador de treinos','5 modelos prontos'] },
+  { id:'gratis', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Biblioteca com 504 exercícios','Montador de treinos','5 modelos prontos'] },
   { id:'essencial', name:'Essencial', priceCents:3900, studentLimit:25, features:['Até 25 alunos ativos','Tudo do Grátis','Avaliações e evolução','Financeiro com cobranças'] },
   { id:'pro', name:'Pro', priceCents:5900, studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Exercícios próprios com vídeo','Suporte prioritário'] },
   { id:'academia', name:'Academia', priceCents:9900, studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Múltiplos personais','Gestão da academia'] },
@@ -369,7 +369,7 @@ function renderLogin() {
     <div class="auth-brand">TT <span>TRAINING</span></div>
     <p class="auth-tag">A plataforma do personal trainer.<br>Treinos, alunos e cobranças em um só lugar.</p>
     <div class="hero-feats">
-      <div class="feat-card"><div class="ico-chip">${icon('dumbbell')}</div><div class="feat-txt">120 exercícios</div><div class="feat-sub">todos com vídeo</div></div>
+      <div class="feat-card"><div class="ico-chip">${icon('dumbbell')}</div><div class="feat-txt">504 exercícios</div><div class="feat-sub">todos com vídeo</div></div>
       <div class="feat-card"><div class="ico-chip tone-violet">${icon('sparkles')}</div><div class="feat-txt">5 modelos prontos</div><div class="feat-sub">aplicar em 1 toque</div></div>
       <div class="feat-card"><div class="ico-chip tone-green">${icon('wallet')}</div><div class="feat-txt">Financeiro</div><div class="feat-sub">cobranças e Pix</div></div>
     </div>
@@ -528,7 +528,7 @@ async function renderResumo() {
     <p class="feat"><b>2.</b> Aplique um modelo pronto ou monte o treino dele</p>
     <p class="feat"><b>3.</b> Acompanhe a evolução e cobre pelo Financeiro</p>
     <div class="btn-row"><button class="btn btn-block" onclick="openAddStudent()">${icon('plus')} Cadastrar primeiro aluno</button></div>
-    <div class="btn-row"><a class="btn btn-ghost" style="flex:1" href="#/modelos">Ver modelos prontos</a><a class="btn btn-ghost" style="flex:1" href="#/biblioteca">Ver 120 exercícios</a></div>
+    <div class="btn-row"><a class="btn btn-ghost" style="flex:1" href="#/modelos">Ver modelos prontos</a><a class="btn btn-ghost" style="flex:1" href="#/biblioteca">Ver 504 exercícios</a></div>
   </div>` : ''}
   <div class="grid grid-3">
     <div class="card stat stat-card"><div class="num">${ov.activeStudents ?? '—'}</div><div class="lbl">Alunos ativos</div></div>
@@ -1119,7 +1119,7 @@ async function renderAI() {
       ${AI_FOCUS.filter(Boolean).map(g=>`<option value="${g}" ${f.focus===g?'selected':''}>${g}</option>`).join('')}
     </select>
     <div class="btn-row"><button class="btn btn-block" id="ai-generate" onclick="generateAI()">${icon('sparkles')} Gerar treino com IA</button></div>
-    <p class="small muted" style="margin-top:10px">A IA usa o catálogo de 120 exercícios com vídeo, respeita as restrições do aluno e evita repetir o mesmo exercício em dias seguidos. Você revisa tudo antes de aplicar.</p>
+    <p class="small muted" style="margin-top:10px">A IA usa o catálogo de 504 exercícios com vídeo, respeita as restrições do aluno e evita repetir o mesmo exercício em dias seguidos. Você revisa tudo antes de aplicar.</p>
   </div>
   <div class="btn-row"><a class="btn btn-ghost" href="#/montador">Montar do zero</a><a class="btn btn-ghost" href="#/modelos">Ver modelos prontos</a></div>`;
   bindChipRow('#ai-goal-chips', v => { aiForm.goal = v; });
