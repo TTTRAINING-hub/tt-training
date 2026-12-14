@@ -63,12 +63,12 @@ Authorization: Bearer <token>
 |---|---|
 | Trial (21 dias desde o cadastro) | ilimitado |
 | Plano pago vigente (`plan_paid_until` no futuro) | essencial: 25 · pro: 60 · academia: ilimitado |
-| Free (trial vencido, sem plano pago) | 3 |
+| Bloqueado (trial vencido, sem plano pago) | gestão bloqueada até assinar; alunos executam o treino existente |
 
 Ao criar ou reativar um aluno acima do limite, a API responde
 `403 { "error": "LIMIT_REACHED", ... }`.
 
-Preços: free R$ 0 · essencial R$ 39/mês (3900 cents) · pro R$ 59/mês (5900) ·
+Preços: essencial R$ 39/mês (3900 cents) · pro R$ 59/mês (5900) ·
 academia R$ 99/mês (9900). Taxas por cobrança (só registro, sem gateway):
 Pix 1% + R$ 1,99 · cartão 4,99% + R$ 1,99. Ver `GET /api/plans`.
 
