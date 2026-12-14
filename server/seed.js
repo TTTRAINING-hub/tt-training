@@ -214,6 +214,59 @@ CREATE TABLE IF NOT EXISTS diet_checkins (
   UNIQUE (student_id, checkin_date, meal_index)
 );
 CREATE INDEX IF NOT EXISTS idx_diet_checkins_student_date ON diet_checkins (student_id, checkin_date);
+
+-- Monetização do aluno (2026-12-14): plano do aluno R$ 29,90/mês (1 ficha
+-- por mês + dieta + assistente) e ficha avulsa R$ 79,90 vendida pelo
+-- personal (divisão 70% personal / 30% TT Training). Pagamento manual via
+-- Pix com liberação pelo dono, igual à assinatura do personal.
+-- kind: 'plano' | 'ficha_avulsa'. status: 'pending' | 'approved' | 'rejected'.
+CREATE TABLE IF NOT EXISTS student_subscription_requests (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  kind TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at ${TS()} NOT NULL,
+  decided_at ${TS()}
+);
+CREATE INDEX IF NOT EXISTS idx_student_sub_requests_student
+  ON student_subscription_requests (student_id, status);
+
+-- Créditos de ficha do aluno. source: 'inicial' (1ª ficha grátis de
+-- onboarding) | 'mensal' (do plano do aluno) | 'avulsa' (comprada).
+-- status: 'available' | 'used'. Consumir um crédito abre uma janela de
+-- 7 dias (students.ficha_window_until) para montar os treinos A/B/C da
+-- mesma ficha sem consumir de novo.
+CREATE TABLE IF NOT EXISTS ficha_credits (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  source TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'available',
+  created_at ${TS()} NOT NULL,
+  used_at ${TS()},
+  workout_id INTEGER REFERENCES workouts(id)
+);
+CREATE INDEX IF NOT EXISTS idx_ficha_credits_student
+  ON ficha_credits (student_id, status);
+
+-- Vendas de ficha avulsa com a divisão registrada (70/30), para o dono
+-- saber quanto repassar a cada personal. status acompanha o pedido.
+CREATE TABLE IF NOT EXISTS ficha_sales (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  request_id INTEGER REFERENCES student_subscription_requests(id),
+  amount_cents INTEGER NOT NULL,
+  trainer_share_cents INTEGER NOT NULL,
+  platform_share_cents INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at ${TS()} NOT NULL,
+  decided_at ${TS()}
+);
+CREATE INDEX IF NOT EXISTS idx_ficha_sales_trainer
+  ON ficha_sales (trainer_id, status);
 `;
 
 function loadJson(file) {
@@ -303,6 +356,29 @@ async function seed() {
   try {
     await exec('ALTER TABLE trainers ADD COLUMN gym_manager_id INTEGER REFERENCES trainers(id)');
   } catch (_) { /* coluna já existe */ }
+  // Monetização do aluno: plano pago do aluno e janela da ficha em montagem.
+  try {
+    await exec(`ALTER TABLE students ADD COLUMN plan_paid_until ${TS()}`);
+  } catch (_) { /* coluna já existe */ }
+  try {
+    await exec(`ALTER TABLE students ADD COLUMN ficha_window_until ${TS()}`);
+  } catch (_) { /* coluna já existe */ }
+  // Crédito inicial de ficha: todo aluno (atual ou futuro, na criação) tem
+  // direito à primeira ficha grátis. Alunos que já existiam antes da
+  // monetização ganham o crédito aqui, uma única vez (quem já tem qualquer
+  // crédito registrado não ganha de novo).
+  const semCredito = await query(
+    `SELECT s.id, s.trainer_id FROM students s
+     WHERE NOT EXISTS (SELECT 1 FROM ficha_credits fc WHERE fc.student_id = s.id)`
+  );
+  const agora = new Date().toISOString();
+  for (const s of semCredito) {
+    await run(
+      `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at)
+       VALUES ($1,$2,'inicial','available',$3)`,
+      [s.id, s.trainer_id, agora]
+    );
+  }
   return seedCatalog();
 }
 
