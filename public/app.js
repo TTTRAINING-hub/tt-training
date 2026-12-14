@@ -4,7 +4,7 @@
 const API = '/api';
 const GROUPS = ['Peitoral','Costas','Quadríceps','Posterior de coxa','Glúteos','Ombros','Bíceps','Tríceps','Abdômen','Panturrilha','Mobilidade'];
 const PLANS_FALLBACK = [
-  { id:'free', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Catálogo com 120 exercícios em vídeo','Montador de treinos e 5 modelos prontos','Chat e check-in com os alunos'] },
+  { id:'free', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Montador de treinos e 5 modelos prontos'] },
   { id:'essencial', name:'Essencial', priceCents:3900, studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
   { id:'pro', name:'Pro', priceCents:5900, studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta'] },
   { id:'academia', name:'Academia', priceCents:9900, studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Gestão da academia e da equipe de personais'] },
@@ -221,15 +221,14 @@ function handleApiError(e, fallback='Não foi possível concluir. Tente novament
     showLimitModal(e.message || 'Você atingiu o limite do seu plano.');
     return;
   }
-  if (e.code === 'PLAN_REQUIRED' || e.code === 'STUDENT_PLAN_REQUIRED' || e.code === 'FICHA_REQUIRED') {
+  if (e.code === 'FICHA_REQUIRED') {
     showPlanModal(e.message, e.code);
     return;
   }
   toast(e.message || fallback, 'err');
 }
 function showPlanModal(msg, code) {
-  const title = code === 'FICHA_REQUIRED' ? 'Aluno sem ficha disponível'
-    : code === 'STUDENT_PLAN_REQUIRED' ? 'Recurso do Plano do Aluno' : 'Recurso dos planos pagos';
+  const title = 'Aluno sem ficha disponível';
   openModal(`<h3 class="title-ico"><span class="ico-chip tone-gold">${icon('star')}</span>${title}</h3>
     <p class="muted">${esc(msg || '')}</p>
     <div class="btn-row"><button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Agora não</button>
@@ -539,7 +538,7 @@ async function renderResumo() {
       <div class="grow"><div class="t">${a.t}</div><div class="s">${a.s}</div></div>
       ${chev()}</div>`).join('')}
   </div>` : ''}
-  ${trial != null && trial > 0 ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('gift')}</span>Teste grátis: ${trial} dia(s) restante(s)</h3><p class="small muted" style="margin-top:8px">Aproveite todos os recursos. Depois do teste, escolha um plano em Assinatura.</p></div>` : ''}
+  ${trial != null && trial > 0 ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('gift')}</span>Teste grátis: ${trial} dia(s) restante(s)</h3><p class="small muted" style="margin-top:8px">Durante o teste os alunos são ilimitados. Depois, você continua no Grátis com até 3 alunos e todos os recursos liberados — os planos pagos aumentam o limite de alunos.</p></div>` : ''}
   ${(ov.activeStudents ?? 0) === 0 ? `<div class="card" style="border-color:var(--red)">
     <h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('rocket')}</span>Comece por aqui</h3>
     <p class="small muted" style="margin:8px 0 4px">Sua conta está pronta. Em 3 passos você já vende o primeiro treino:</p>
@@ -670,7 +669,7 @@ async function renderAluno(id) {
     <div class="kv"><span>Ficha mensal deste ciclo</span><b>${s.ficha && s.ficha.monthlyFichaAvailable ? 'Disponível' : s.planStatus === 'paid' ? 'Já usada' + (s.ficha && s.ficha.monthlyFichaNextAt ? ' · próxima em ' + fmtDate(s.ficha.monthlyFichaNextAt) : '') : '—'}</b></div>
     <div class="kv"><span>Créditos de ficha disponíveis</span><b>${s.ficha ? s.ficha.creditsAvailable : 0}</b></div>
     ${s.ficha && s.ficha.pendingRequest ? `<div class="kv"><span>Pedido aguardando liberação</span><b>${s.ficha.pendingRequest.kind === 'plano' ? 'Plano do Aluno' : 'Ficha avulsa'} · ${brl(s.ficha.pendingRequest.amountCents)}</b></div>` : ''}
-    <p class="small muted" style="margin-top:8px">Sem plano, o aluno executa o treino que já tem, mas não recebe ficha nova nem dieta. A ficha avulsa custa R$ 79,90 e você fica com 70% da venda.</p>
+    <p class="small muted" style="margin-top:8px">Vídeos, dieta e dicas são livres. Sem pacote mensal ou ficha avulsa, o aluno executa o treino que já tem, mas não recebe ficha nova. A ficha avulsa custa R$ 79,90 e você fica com 70% da venda.</p>
     <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="sellFichaAvulsa('${s.id}','${esc(s.name)}')">${icon('zap')} Vender ficha avulsa (R$ 79,90)</button></div>
   </div>
   <h3 style="margin:16px 0 8px">Treinos</h3>
@@ -747,9 +746,6 @@ async function renderBiblioteca() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Biblioteca</h1><p>${state.exercises.length} exercícios · vídeos com crédito do canal</p></div>
   ${isTrainer() ? `<button class="btn btn-sm" onclick="openCreateExercise()">${icon('plus')} Criar exercício</button>` : ''}</div>
-  ${state.exercises.length < 400 ? upsellCard('Catálogo reduzido', isTrainer()
-      ? 'Você está vendo os 120 exercícios do plano Grátis. Nos planos pagos são 504 exercícios em vídeo, além da IA que monta treino e dieta e do Assistente TT.'
-      : 'Você está vendo os 120 exercícios do acesso sem plano. No Plano do Aluno (R$ 29,90/mês) são 504 exercícios em vídeo, 1 ficha nova por mês, dieta e Assistente TT.') : ''}
   <div class="sticky-tools">
   <input class="search" id="lib-search" type="search" placeholder="Buscar exercício ou canal…" value="${esc(libQuery)}">
   <div class="chips">
@@ -1174,15 +1170,6 @@ async function renderAI() {
   const params = state.query || new URLSearchParams();
   if (params.get('studentId') && !aiForm.studentId) aiForm.studentId = params.get('studentId');
   view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Montar com IA</h1><p class="muted">Carregando…</p>`;
-  try {
-    const sub = await apiGet('/subscription').catch(() => null);
-    if (sub && sub.features && sub.features.aiWorkout === false) {
-      view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Montar com IA</h1><p>A IA monta o treino completo do aluno em segundos.</p></div></div>
-      ${upsellCard('IA é recurso dos planos pagos', 'No plano Grátis você monta os treinos no montador e com os modelos prontos. No Essencial (R$ 39/mês) você libera a IA que monta treino, a IA que monta dieta, o Assistente TT e o catálogo completo com 504 vídeos.')}
-      <div class="btn-row"><a class="btn btn-ghost" href="#/montador">Montar do zero</a><a class="btn btn-ghost" href="#/modelos">Ver modelos prontos</a></div>`;
-      return;
-    }
-  } catch(_) {}
   try { await loadStudents(); await loadExercises(); } catch(e) { handleApiError(e); }
   if (aiResult) return renderAIPreview();
   const f = aiForm;
@@ -1809,14 +1796,7 @@ window.applyDietAI = async function(assign) {
 async function renderDietaAluno() {
   view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p class="muted">Carregando…</p>`;
   let data = null;
-  try { data = await apiGet('/diet/me'); } catch(e) {
-    if (e.code === 'STUDENT_PLAN_REQUIRED') {
-      view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p>Seu plano alimentar, montado pelo seu personal.</p></div></div>
-      ${upsellCard('Dieta é do Plano do Aluno', 'Por R$ 29,90/mês você tem 1 ficha nova por mês com o seu personal, dieta com check-in das refeições, Assistente TT e o catálogo completo com 504 vídeos. Uma ficha avulsa custa cerca de R$ 100 no mercado.')}`;
-      return;
-    }
-    handleApiError(e); return;
-  }
+  try { data = await apiGet('/diet/me'); } catch(e) { handleApiError(e); return; }
   const plan = data.plan;
   if (!plan) {
     view().innerHTML = `
@@ -1894,7 +1874,7 @@ async function renderHomeAluno() {
   ${workouts.length > 1 ? `<h3 class="section-title">Próximos treinos</h3>
     ${workouts.slice(1).map(w => `<div class="list-item" onclick="location.hash='#/execucao/${w.id}'">
       <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercícios</div></div>${chev()}</div>`).join('')}` : ''}
-  ${stuSub && stuSub.planStatus !== 'paid' ? upsellCard('Plano do Aluno: R$ 29,90/mês', '1 ficha nova por mês com o seu personal, dieta, Assistente TT e catálogo completo com 504 vídeos. Uma ficha avulsa custa cerca de R$ 100 no mercado — ou compre só a ficha por R$ 79,90.') : ''}
+  ${stuSub && stuSub.planStatus !== 'paid' ? upsellCard('Plano do Aluno: R$ 29,90/mês', 'Pacote mensal de ficha: 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres no app. Uma ficha avulsa custa cerca de R$ 100 no mercado — ou compre só a ficha por R$ 79,90.') : ''}
   ${checkinCard(ck)}
   <h3 class="section-title">Seu progresso</h3>
   <div class="grid grid-2">
@@ -2241,7 +2221,7 @@ async function renderAssinatura() {
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
   <div class="card transparency">
     <h3>${icon('gem')} Preço fechado, sem surpresa</h3>
-    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão e sem cobrança escondida. O plano Grátis inclui até 3 alunos, catálogo com 120 exercícios, montador, modelos, chat e check-in. Os planos pagos liberam o catálogo completo com 504 vídeos, a IA que monta treino e dieta e o Assistente TT.</p>
+    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão e sem cobrança escondida. Todos os planos têm os mesmos recursos liberados: catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, montador, modelos, chat e check-in. O que muda é o limite de alunos: Grátis até 3, Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
   </div>
   <div class="card">
     <div class="kv"><span>Plano atual</span><b>${esc(sub?.plan?.name || sub?.plan || 'Grátis')}</b></div>
@@ -2276,7 +2256,7 @@ async function renderAssinatura() {
   </div>
   <div class="card">
     <h3>${icon('zap')} Ganhe também com o aluno</h3>
-    <p class="small muted">Seu aluno pode assinar o <b>Plano do Aluno (R$ 29,90/mês)</b> direto no app dele: 1 ficha nova por mês, dieta, Assistente TT e catálogo completo. E você pode vender <b>ficha avulsa por R$ 79,90</b> na tela de cada aluno — você fica com <b>70% da venda (R$ 55,93)</b> e a TT Training com 30%. Uma ficha no mercado custa cerca de R$ 100, então é fácil de fechar.</p>
+    <p class="small muted">Seu aluno pode assinar o <b>Plano do Aluno (R$ 29,90/mês)</b> direto no app dele: é o pacote mensal de ficha, com 1 ficha nova por mês. Vídeos, dieta e dicas já são livres para ele. E você pode vender <b>ficha avulsa por R$ 79,90</b> na tela de cada aluno — você fica com <b>70% da venda (R$ 55,93)</b> e a TT Training com 30%. Uma ficha no mercado custa cerca de R$ 100, então é fácil de fechar.</p>
   </div>
   <div class="card">
     <h3>Como funciona o pagamento</h3>
@@ -2328,7 +2308,7 @@ async function renderAssinaturaAluno() {
       <h3 style="margin-top:8px">Plano do Aluno</h3>
       <div class="plan-price">${brl(sub.studentPlan.priceCents)}<span>/mês</span></div>
       ${(sub.studentPlan.features||[]).map(f=>`<div class="feat">${esc(f)}</div>`).join('')}
-      <p class="small muted">Uma ficha avulsa custa cerca de R$ 100 no mercado. Aqui, por R$ 29,90, você tem ficha nova todo mês e o app completo.</p>
+      <p class="small muted">Uma ficha avulsa custa cerca de R$ 100 no mercado. Aqui, por R$ 29,90, você tem ficha nova todo mês. Vídeos, dieta e dicas do Assistente TT já são livres no app.</p>
       <div class="btn-row"><button class="btn btn-sm" onclick="requestStudentPlan('plano')">${paid ? 'Renovar por mais 30 dias' : 'Assinar agora'}</button></div>
     </div>
     <div class="card plan-card">
@@ -2351,7 +2331,7 @@ window.requestStudentPlan = function(kind) {
   const isPlano = kind === 'plano';
   confirmModal(isPlano ? 'Assinar o Plano do Aluno' : 'Comprar ficha avulsa',
     isPlano
-      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês, dieta, Assistente TT e catálogo completo. Após confirmar, pague via Pix e aguarde a liberação.'
+      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres. Após confirmar, pague via Pix e aguarde a liberação.'
       : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Após confirmar, pague via Pix e aguarde a liberação do crédito.',
     'Solicitar', async () => {
       try { await apiPost('/student/subscription/request', { kind }); toast('Pedido enviado! Pague via Pix e aguarde a liberação.'); route(); }
@@ -2678,34 +2658,12 @@ window.askAssistant = async function(q) {
     const res = await apiPost('/assistant/ask', { question: text });
     assistantMsgs.push({ from: 'assistant', text: res.answer, exercise: res.exercise || null, variants: res.variants || [], suggestChat: !!res.suggestChat });
   } catch(e) {
-    if (e.code === 'PLAN_REQUIRED' || e.code === 'STUDENT_PLAN_REQUIRED') {
-      assistantMsgs.push({ from: 'assistant', text: e.message });
-      showPlanModal(e.message, e.code);
-    } else {
-      assistantMsgs.push({ from: 'assistant', text: 'Não consegui responder agora. Tente de novo ou chama seu personal no chat.' });
-    }
+    assistantMsgs.push({ from: 'assistant', text: 'Não consegui responder agora. Tente de novo ou chama seu personal no chat.' });
   } finally { assistantBusy = false; }
   renderAssistantMsgs();
 };
 async function renderAssistente() {
-  // Assistente TT é recurso pago: personal Grátis e aluno sem plano veem o convite.
-  try {
-    if (isTrainer()) {
-      const sub = await apiGet('/subscription').catch(() => null);
-      if (sub && sub.features && sub.features.assistant === false) {
-        view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>Dúvidas rápidas sobre exercícios e treino.</p></div></div>
-        ${upsellCard('Assistente TT é dos planos pagos', 'No Essencial (R$ 39/mês) você libera o Assistente TT, a IA que monta treino e dieta e o catálogo completo com 504 vídeos.')}`;
-        return;
-      }
-    } else {
-      const sub = await apiGet('/student/subscription').catch(() => null);
-      if (sub && sub.planStatus !== 'paid') {
-        view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>Tire dúvidas sobre exercícios, treino e o app.</p></div></div>
-        ${upsellCard('Assistente TT é do Plano do Aluno', 'Por R$ 29,90/mês você tem o Assistente TT, 1 ficha nova por mês com o seu personal, dieta e o catálogo completo com 504 vídeos. Uma ficha avulsa custa cerca de R$ 100 no mercado.')}`;
-        return;
-      }
-    }
-  } catch(_) {}
+  // Assistente TT livre para todos: só dá dicas de treino e dieta.
   const chips = isTrainer() ? ASSISTANT_CHIPS_TRAINER : ASSISTANT_CHIPS_STUDENT;
   view().innerHTML = `
   <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>${isTrainer() ? 'Dúvidas rápidas sobre exercícios e treino.' : 'Tire dúvidas sobre exercícios, treino e o app.'}</p></div></div>
