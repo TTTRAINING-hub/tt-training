@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS trainers (
   password_hash TEXT NOT NULL,
   gym TEXT,
   is_owner ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'FALSE' : '0'},
-  plan TEXT NOT NULL DEFAULT 'free',
+  cpf TEXT,
+  plan TEXT NOT NULL DEFAULT 'none',
   trial_until ${TS()} NOT NULL,
   plan_paid_until ${TS()},
   gym_manager_id INTEGER REFERENCES trainers(id),
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS students (
   name TEXT NOT NULL,
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
+  cpf TEXT,
   must_change_password ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'FALSE' : '0'},
   active ${BOOL()} NOT NULL DEFAULT ${isPostgres ? 'TRUE' : '1'},
   created_at ${TS()} NOT NULL
@@ -363,6 +365,21 @@ async function seed() {
   try {
     await exec(`ALTER TABLE students ADD COLUMN ficha_window_until ${TS()}`);
   } catch (_) { /* coluna já existe */ }
+  // CPF único por conta (2026-12-14): uma conta por CPF. Coluna nova nas
+  // tabelas existentes + índice único parcial (contas antigas sem CPF não
+  // colidem; a unicidade entre personal e aluno é conferida na aplicação).
+  try {
+    await exec('ALTER TABLE trainers ADD COLUMN cpf TEXT');
+  } catch (_) { /* coluna já existe */ }
+  try {
+    await exec('ALTER TABLE students ADD COLUMN cpf TEXT');
+  } catch (_) { /* coluna já existe */ }
+  await exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_trainers_cpf ON trainers (cpf) WHERE cpf IS NOT NULL'
+  );
+  await exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_students_cpf ON students (cpf) WHERE cpf IS NOT NULL'
+  );
   // Sem ficha grátis (correção do Flavio, 2026-12-14): remove créditos
   // iniciais ainda não usados concedidos pela versão anterior. Crédito
   // pago/avulso e ficha já entregue (status 'used') não são tocados.
