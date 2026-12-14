@@ -233,8 +233,8 @@ CREATE TABLE IF NOT EXISTS student_subscription_requests (
 CREATE INDEX IF NOT EXISTS idx_student_sub_requests_student
   ON student_subscription_requests (student_id, status);
 
--- Créditos de ficha do aluno. source: 'inicial' (1ª ficha grátis de
--- onboarding) | 'mensal' (do plano do aluno) | 'avulsa' (comprada).
+-- Créditos de ficha do aluno. source: 'mensal' (pacote mensal do aluno) |
+-- 'avulsa' (comprada). Não existe ficha grátis ('inicial' foi removido).
 -- status: 'available' | 'used'. Consumir um crédito abre uma janela de
 -- 7 dias (students.ficha_window_until) para montar os treinos A/B/C da
 -- mesma ficha sem consumir de novo.
@@ -363,22 +363,13 @@ async function seed() {
   try {
     await exec(`ALTER TABLE students ADD COLUMN ficha_window_until ${TS()}`);
   } catch (_) { /* coluna já existe */ }
-  // Crédito inicial de ficha: todo aluno (atual ou futuro, na criação) tem
-  // direito à primeira ficha grátis. Alunos que já existiam antes da
-  // monetização ganham o crédito aqui, uma única vez (quem já tem qualquer
-  // crédito registrado não ganha de novo).
-  const semCredito = await query(
-    `SELECT s.id, s.trainer_id FROM students s
-     WHERE NOT EXISTS (SELECT 1 FROM ficha_credits fc WHERE fc.student_id = s.id)`
+  // Sem ficha grátis (correção do Flavio, 2026-12-14): remove créditos
+  // iniciais ainda não usados concedidos pela versão anterior. Crédito
+  // pago/avulso e ficha já entregue (status 'used') não são tocados.
+  // Idempotente: rodar de novo não apaga mais nada.
+  await run(
+    "DELETE FROM ficha_credits WHERE source = 'inicial' AND status = 'available'"
   );
-  const agora = new Date().toISOString();
-  for (const s of semCredito) {
-    await run(
-      `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at)
-       VALUES ($1,$2,'inicial','available',$3)`,
-      [s.id, s.trainer_id, agora]
-    );
-  }
   return seedCatalog();
 }
 
