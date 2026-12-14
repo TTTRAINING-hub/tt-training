@@ -4,12 +4,20 @@
 const API = '/api';
 const GROUPS = ['Peitoral','Costas','Quadríceps','Posterior de coxa','Glúteos','Ombros','Bíceps','Tríceps','Abdômen','Panturrilha','Mobilidade'];
 const PLANS_FALLBACK = [
-  { id:'free', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Montador de treinos e 5 modelos prontos'] },
   { id:'essencial', name:'Essencial', priceCents:3900, studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
   { id:'pro', name:'Pro', priceCents:5900, studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta'] },
   { id:'academia', name:'Academia', priceCents:9900, studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Gestão da academia e da equipe de personais'] },
 ];
 
+const CPF_NOTICE = 'Usamos o CPF só para identificar sua conta (uma conta por CPF). Ele nunca aparece inteiro para outras pessoas.';
+function maskCpfInput(v) {
+  const d = String(v||'').replace(/\D/g,'').slice(0,11);
+  if (d.length <= 3) return d;
+  if (d.length <= 6) return d.slice(0,3)+'.'+d.slice(3);
+  if (d.length <= 9) return d.slice(0,3)+'.'+d.slice(3,6)+'.'+d.slice(6);
+  return d.slice(0,3)+'.'+d.slice(3,6)+'.'+d.slice(6,9)+'-'+d.slice(9);
+}
+function bindCpfMask(el) { if (el) el.addEventListener('input', () => { el.value = maskCpfInput(el.value); }); }
 const state = {
   token: localStorage.getItem('tt_token') || null,
   user: null,            // {id,name,email,role:'trainer'|'student',gym,isOwner,...}
@@ -19,6 +27,7 @@ const state = {
   templates: [],
   plans: [],
   subscription: null,
+  entitlement: null,
   builder: null,         // treino em montagem
   exec: null,            // execução em andamento
   timer: null,           // {left, total, interval}
@@ -217,6 +226,16 @@ const apiPut = (p, body) => api(p, { method:'PUT', body: JSON.stringify(body||{}
 const apiDel = p => api(p, { method:'DELETE' });
 
 function handleApiError(e, fallback='Não foi possível concluir. Tente novamente.') {
+  if (e.code === 'SUBSCRIPTION_REQUIRED') {
+    toast(e.message || 'Seu teste terminou. Escolha um plano para continuar.', 'err');
+    if (location.hash !== '#/assinatura') location.hash = '#/assinatura';
+    return;
+  }
+  if (e.code === 'CPF_REQUIRED') {
+    toast(e.message || 'Complete seu CPF para continuar.', 'err');
+    renderCompleteCpf();
+    return;
+  }
   if (e.code === 'LIMIT_REACHED' || /limite/i.test(e.message||'')) {
     showLimitModal(e.message || 'Você atingiu o limite do seu plano.');
     return;
@@ -357,10 +376,21 @@ async function route() {
       // /auth/me devolve {user, entitlement} (personal) ou {user, trainer} (aluno):
       // é preciso desembrulhar o usuário, senão nome, plano e dono somem.
       state.user = me.user || me;
+      state.entitlement = me.entitlement || null;
     } catch(e) { /* logout já feito no 401 */ return; }
   }
   if (!state.user && page !== 'login') { location.hash = '#/login'; return; }
   if (state.user && page === 'login') { location.hash = isTrainer() ? '#/resumo' : '#/home'; return; }
+  // Personal: sem CPF completa antes da gestão (dono pode ir ao painel);
+  // teste vencido sem plano vai direto para a tela de planos.
+  if (state.user && isTrainer()) {
+    if (!state.subscription) { try { state.subscription = await apiGet('/subscription'); } catch(_) {} }
+    const subStatus = state.subscription && state.subscription.status;
+    if (state.user.needsCpf && page !== 'assinaturas') { renderChrome(); renderCompleteCpf(); return; }
+    if ((subStatus === 'blocked' || subStatus === 'pending' && state.entitlement && state.entitlement.blocked) && page !== 'assinatura' && page !== 'assinaturas') {
+      location.hash = '#/assinatura'; return;
+    }
+  }
   renderChrome();
   view().classList.remove('view-enter'); void view().offsetWidth; view().classList.add('view-enter');
   flushPendingSessions().catch(() => {});
@@ -411,11 +441,14 @@ function renderLogin() {
           <input id="reg-name" required placeholder="Ex.: Felipe Torres">
           <label for="reg-email">E-mail</label>
           <input id="reg-email" type="email" required placeholder="voce@email.com">
+          <label for="reg-cpf">CPF</label>
+          <input id="reg-cpf" required inputmode="numeric" autocomplete="off" placeholder="000.000.000-00">
+          <p class="small muted" style="margin-top:6px">${CPF_NOTICE}</p>
           <label for="reg-gym">Academia</label>
           <input id="reg-gym" required placeholder="Ex.: Diamond Health">
           <label for="reg-password">Senha</label>
           <input id="reg-password" type="password" required minlength="6" autocomplete="new-password" placeholder="Mínimo 6 caracteres">
-          <div class="btn-row"><button class="btn btn-outline btn-block" type="submit">Criar conta de personal — 21 dias grátis</button></div>
+          <div class="btn-row"><button class="btn btn-outline btn-block" type="submit">Criar conta de personal — 21 dias grátis, depois escolha seu plano</button></div>
         </form>
       </div>
       <p class="small muted" style="margin-top:14px">Aluno: use o e-mail e a senha temporária enviados pelo seu personal. Na primeira entrada, você precisará trocar a senha.</p>
@@ -425,6 +458,7 @@ function renderLogin() {
   </div>`;
   $('#register-block').style.display = authRole === 'trainer' ? '' : 'none';
   $('#login-form').addEventListener('submit', onLogin);
+  bindCpfMask($('#reg-cpf'));
   $('#register-form').addEventListener('submit', onRegisterTrainer);
 }
 window.setAuthRole = r => { authRole = r; renderLogin(); };
@@ -440,6 +474,7 @@ async function onLogin(e) {
     state.token = data.token; localStorage.setItem('tt_token', data.token);
     state.user = data.user;
     if (data.mustChangePassword) { renderChangePassword(true); return; }
+    if (state.user.needsCpf && !isTrainer()) { renderCompleteCpf(); return; }
     try { state.subscription = await apiGet('/subscription'); } catch(_) {}
     toast('Bem-vindo(a), ' + (state.user.name||'') + '!');
     location.hash = isTrainer() ? '#/resumo' : '#/home';
@@ -448,17 +483,50 @@ async function onLogin(e) {
 }
 async function onRegisterTrainer(e) {
   e.preventDefault();
-  const body = { name: $('#reg-name').value.trim(), email: $('#reg-email').value.trim(), password: $('#reg-password').value, gym: $('#reg-gym').value.trim() };
+  const body = { name: $('#reg-name').value.trim(), email: $('#reg-email').value.trim(), cpf: $('#reg-cpf').value, password: $('#reg-password').value, gym: $('#reg-gym').value.trim() };
   const btn = e.target.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
     const data = await apiPost('/auth/register-trainer', body);
     state.token = data.token; localStorage.setItem('tt_token', data.token);
     state.user = data.user;
-    toast('Conta criada! Você tem 21 dias grátis.');
+    toast('Conta criada! Você tem 21 dias grátis. Depois, escolha seu plano para continuar.');
     location.hash = '#/resumo';
   } catch(err) { toast(err.message || 'Não foi possível criar a conta.', 'err'); }
   finally { btn.disabled = false; }
+}
+function renderCompleteCpf() {
+  renderChrome();
+  const isOwner = state.user && state.user.isOwner;
+  view().innerHTML = `
+  <div class="auth-wrap">
+    <img src="logo.webp" alt="TT Training" class="auth-logo">
+    <div class="auth-brand">TT <span>TRAINING</span></div>
+    <h2 style="text-align:center;margin-top:16px">Complete seu CPF</h2>
+    <p class="muted" style="text-align:center">Agora cada conta é identificada pelo CPF: uma conta por CPF, sem contas duplicadas.</p>
+    <div class="card">
+      <form id="cpf-form">
+        <label for="cpf-input">CPF</label>
+        <input id="cpf-input" required inputmode="numeric" autocomplete="off" placeholder="000.000.000-00">
+        <p class="small muted" style="margin-top:8px">${CPF_NOTICE}</p>
+        <div class="btn-row"><button class="btn btn-block" type="submit">Salvar CPF e continuar</button></div>
+      </form>
+      ${isOwner ? '<div class="btn-row"><a class="btn btn-ghost btn-block" href="#/assinaturas">Ir ao Painel do dono</a></div>' : ''}
+      ${!isTrainer() ? '<div class="btn-row"><a class="btn btn-ghost btn-block" href="#/home">Treinar agora e completar depois</a></div>' : ''}
+    </div>
+  </div>`;
+  bindCpfMask($('#cpf-input'));
+  $('#cpf-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    try {
+      const data = await apiPost('/auth/complete-cpf', { cpf: $('#cpf-input').value });
+      if (data.user) state.user = data.user;
+      state.subscription = null;
+      toast('CPF cadastrado. Obrigado!');
+      location.hash = isTrainer() ? '#/resumo' : '#/home';
+      route();
+    } catch(err) { toast(err.message || 'Não foi possível salvar o CPF.', 'err'); }
+  });
 }
 function renderChangePassword(forced) {
   view().innerHTML = `
@@ -538,7 +606,7 @@ async function renderResumo() {
       <div class="grow"><div class="t">${a.t}</div><div class="s">${a.s}</div></div>
       ${chev()}</div>`).join('')}
   </div>` : ''}
-  ${trial != null && trial > 0 ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('gift')}</span>Teste grátis: ${trial} dia(s) restante(s)</h3><p class="small muted" style="margin-top:8px">Durante o teste os alunos são ilimitados. Depois, você continua no Grátis com até 3 alunos e todos os recursos liberados — os planos pagos aumentam o limite de alunos.</p></div>` : ''}
+  ${trial != null && trial > 0 ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('gift')}</span>Teste grátis: ${trial} dia(s) restante(s)</h3><p class="small muted" style="margin-top:8px">Durante o teste os alunos são ilimitados e todos os recursos estão liberados. Quando os 21 dias terminarem, escolha um plano para continuar usando a gestão — seus dados ficam guardados.</p></div>` : ''}
   ${(ov.activeStudents ?? 0) === 0 ? `<div class="card" style="border-color:var(--red)">
     <h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('rocket')}</span>Comece por aqui</h3>
     <p class="small muted" style="margin:8px 0 4px">Sua conta está pronta. Em 3 passos você já vende o primeiro treino:</p>
@@ -554,7 +622,7 @@ async function renderResumo() {
     <div class="card stat stat-card"><div class="num ok">${brl(ov.receivedCents)}</div><div class="lbl">Recebido</div></div>
     <div class="card stat stat-card"><div class="num">${brl(ov.receivableCents)}</div><div class="lbl">A receber</div></div>
     <div class="card stat stat-card"><div class="num ${ov.overdueCharges ? 'red' : ''}">${ov.overdueCharges ?? '—'}</div><div class="lbl">Cobranças vencidas</div></div>
-    <div class="card stat stat-card"><div class="num" style="font-size:20px">${esc(plan.name || ov.plan || 'Grátis')}</div><div class="lbl">Plano atual</div></div>
+    <div class="card stat stat-card"><div class="num" style="font-size:20px">${esc(plan.name || state.subscription?.planName || ov.plan || 'Teste grátis')}</div><div class="lbl">Plano atual</div></div>
   </div>
   <div class="btn-row">
     <a class="btn" href="#/alunos">Ver alunos</a>
@@ -591,17 +659,20 @@ window.openAddStudent = function() {
   <form id="add-student-form">
     <label for="ns-name">Nome completo</label><input id="ns-name" required placeholder="Ex.: Maria Silva">
     <label for="ns-email">E-mail</label><input id="ns-email" type="email" required placeholder="aluno@email.com">
+    <label for="ns-cpf">CPF do aluno</label><input id="ns-cpf" required inputmode="numeric" autocomplete="off" placeholder="000.000.000-00">
+    <p class="small muted" style="margin-top:6px">${CPF_NOTICE}</p>
     <label for="ns-pass">Senha temporária</label>
     <div style="display:flex;gap:8px"><input id="ns-pass" required value="${esc(genTempPassword())}"><button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('ns-pass').value=genTempPassword()">Gerar</button></div>
     <p class="small muted" style="margin-top:8px">O aluno entra com essa senha e troca no primeiro acesso. <b>Anote-a: ela só aparece agora.</b></p>
     <div class="btn-row"><button class="btn btn-ghost" style="flex:1" type="button" onclick="closeModal()">Cancelar</button>
     <button class="btn" style="flex:1" type="submit">Cadastrar</button></div>
   </form>`);
+  bindCpfMask($('#ns-cpf'));
   $('#add-student-form').addEventListener('submit', async e => {
     e.preventDefault();
     const name = $('#ns-name').value.trim(), email = $('#ns-email').value.trim(), tempPassword = $('#ns-pass').value;
     try {
-      const created = await apiPost('/students', { name, email, tempPassword });
+      const created = await apiPost('/students', { name, email, tempPassword, cpf: $('#ns-cpf').value });
       closeModal();
       await loadStudents();
       openModal(`<h3 class="title-ico"><span class="ico-chip tone-green">${icon('checkCircle')}</span>Aluno cadastrado!</h3>
@@ -1860,6 +1931,7 @@ async function renderHomeAluno() {
   const streak = ck ? ck.streak || 0 : 0;
   const checkinDone = !!(ck && ck.today);
   view().innerHTML = `
+  ${state.user.needsCpf ? `<div class="card" style="border-color:#E50914"><h3>Complete seu CPF</h3><p class="small muted">Agora cada conta é identificada pelo CPF (uma conta por CPF). Complete para assinar o Plano do Aluno ou comprar ficha. ${CPF_NOTICE}</p><div class="btn-row"><button class="btn btn-sm" onclick="renderCompleteCpf()">Completar CPF</button></div></div>` : ''}
   ${pendingSync > 0 ? `<div class="offline-note">${icon('clock')}<span>${pendingSync} treino(s) concluído(s) sem internet — será(ão) enviado(s) ao seu personal quando a conexão voltar.</span></div>` : ''}
   ${today ? `<div class="hero-workout">
       <div class="hero-eyebrow">Treino de hoje</div>
@@ -2215,21 +2287,26 @@ async function renderAssinatura() {
   } catch(e) { handleApiError(e); plans = PLANS_FALLBACK; }
   if (!plans || !plans.length) plans = PLANS_FALLBACK;
   const curId = sub?.plan?.id || sub?.planId || (sub?.plan && sub.plan.name) || '';
-  const statusLabel = sub?.status === 'trial' ? 'Em teste grátis' : sub?.status === 'paid' || sub?.status === 'active' ? 'Ativa (paga)' : sub?.status === 'pending' ? 'Aguardando liberação' : 'Grátis';
+  const statusLabel = sub?.status === 'trial' ? 'Em teste grátis' : sub?.status === 'paid' || sub?.status === 'active' ? 'Ativa (paga)' : sub?.status === 'pending' ? 'Aguardando liberação' : sub?.status === 'owner' ? 'Dono' : 'Bloqueada — escolha um plano';
   const daysLeft = sub?.trialDaysLeft ?? sub?.trialUntil ? Math.max(0, Math.ceil((new Date(sub.trialUntil) - Date.now())/86400000)) : null;
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
   <div class="card transparency">
     <h3>${icon('gem')} Preço fechado, sem surpresa</h3>
-    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão e sem cobrança escondida. Todos os planos têm os mesmos recursos liberados: catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, montador, modelos, chat e check-in. O que muda é o limite de alunos: Grátis até 3, Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
+    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão e sem cobrança escondida. Você começa com 21 dias grátis, com tudo liberado. Depois do teste, escolha um plano para continuar: todos têm os mesmos recursos liberados (catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, montador, modelos, chat e check-in). O que muda é o limite de alunos: Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
   </div>
+  ${sub?.blocked ? `<div class="card" style="border-color:#E50914">
+    <h3>Seu teste grátis terminou</h3>
+    <p class="small muted">Sua conta está bloqueada até você assinar um plano. Seus dados e os dos seus alunos estão guardados — e seus alunos continuam conseguindo treinar. Escolha um plano abaixo, pague via Pix e solicite a liberação.</p>
+  </div>` : ''}
   <div class="card">
-    <div class="kv"><span>Plano atual</span><b>${esc(sub?.plan?.name || sub?.plan || 'Grátis')}</b></div>
+    <div class="kv"><span>Plano atual</span><b>${esc(sub?.plan?.name || sub?.planName || sub?.plan || 'Sem plano ativo')}</b></div>
     <div class="kv"><span>Status</span><b>${esc(statusLabel)}</b></div>
     ${daysLeft != null ? `<div class="kv"><span>Dias restantes do teste</span><b class="red">${daysLeft} dia(s)</b></div>` : ''}
     ${sub?.trialUntil ? `<div class="kv"><span>Teste até</span><b>${fmtDate(sub.trialUntil)}</b></div>` : ''}
     ${sub?.planPaidUntil ? `<div class="kv"><span>Plano pago até</span><b>${fmtDate(sub.planPaidUntil)}</b></div>` : ''}
-    <div class="kv"><span>Alunos ativos</span><b>${sub?.activeStudents ?? '—'} / ${sub?.studentLimit ?? sub?.plan?.studentLimit ?? '—'}</b></div>
+    <div class="kv"><span>Alunos ativos</span><b>${sub?.activeStudents ?? '—'} / ${sub?.studentLimit == null ? 'ilimitado' : sub.studentLimit}</b></div>
+    ${sub?.cpfMasked ? `<div class="kv"><span>CPF da conta</span><b>${esc(sub.cpfMasked)}</b></div>` : ''}
   </div>
   <h3 style="margin:16px 0 8px">Planos</h3>
   ${sub?.status === 'pending' || sub?.pendingRequest ? `<div class="card" style="border-color:#E50914">
