@@ -13,7 +13,18 @@ const {
   hashPassword,
   verifyPassword,
 } = require('./auth');
-const { PLANS, PLAN_LIST, FEES, feeForMethod, getEntitlement } = require('./plans');
+const {
+  PLANS,
+  PLAN_LIST,
+  STUDENT_PLAN,
+  FICHA_AVULSA,
+  FREE_CATALOG_LIMIT,
+  FEES,
+  feeForMethod,
+  getEntitlement,
+  getStudentEntitlement,
+  fichaAvulsaSplit,
+} = require('./plans');
 const assistant = require('./assistant');
 const aiWorkout = require('./ai_workout');
 const aiDiet = require('./ai_diet');
@@ -63,6 +74,7 @@ function trainerPublic(t) {
 }
 
 function studentPublic(s) {
+  const ent = getStudentEntitlement(s);
   return {
     id: s.id,
     trainerId: s.trainer_id,
@@ -72,6 +84,8 @@ function studentPublic(s) {
     mustChangePassword: toBool(s.must_change_password),
     active: toBool(s.active),
     createdAt: s.created_at,
+    planStatus: ent.status,
+    planPaidUntil: ent.planPaidUntil,
   };
 }
 
@@ -139,6 +153,128 @@ async function checkStudentLimit(res, trainer) {
   }
   return entitlement;
 }
+
+// ------------------------------------------------------- travas de recursos
+// Monetização (2026-12-14): personal Grátis (trial vencido) tem catálogo
+// reduzido e não usa IA/Assistente; aluno sem plano não recebe ficha nova,
+// dieta nem Assistente. Trial e planos pagos: tudo liberado. As travas são
+// aqui no servidor; o frontend só mostra o convite de upgrade.
+
+const UPGRADE_TRAINER_MSG =
+  'Este recurso é dos planos pagos. No Essencial (R$ 39/mês) você libera o catálogo completo com 504 vídeos, a IA que monta treino e dieta e o Assistente TT.';
+
+function trainerFeatures(trainer) {
+  return getEntitlement(trainer, 0).features;
+}
+
+// Se o personal não tem o recurso, responde 403 PLAN_REQUIRED e retorna false.
+function requireTrainerFeature(res, trainer, feature) {
+  if (trainerFeatures(trainer)[feature]) return true;
+  bad(res, 403, 'PLAN_REQUIRED', UPGRADE_TRAINER_MSG);
+  return false;
+}
+
+const STUDENT_PLAN_MSG =
+  'Este recurso é do Plano do Aluno (R$ 29,90/mês): 1 ficha nova por mês, dieta, Assistente TT e catálogo completo. Uma ficha avulsa custa cerca de R$ 100 no mercado.';
+
+// Se o aluno não tem plano ativo, responde 403 STUDENT_PLAN_REQUIRED.
+function requireStudentPlan(res, student) {
+  if (getStudentEntitlement(student).status === 'paid') return true;
+  bad(res, 403, 'STUDENT_PLAN_REQUIRED', STUDENT_PLAN_MSG);
+  return false;
+}
+
+// Situação de ficha do aluno: créditos disponíveis, ficha mensal do ciclo,
+// janela de montagem aberta e pedido pendente.
+async function studentFichaStatus(student) {
+  const credits = await query(
+    `SELECT * FROM ficha_credits WHERE student_id = $1 AND status = 'available'
+     ORDER BY created_at ASC, id ASC`,
+    [student.id]
+  );
+  const ent = getStudentEntitlement(student);
+  let monthlyAvailable = false;
+  let monthlyNextAt = null;
+  if (ent.status === 'paid') {
+    const lastMonthly = await get(
+      `SELECT used_at FROM ficha_credits
+       WHERE student_id = $1 AND source = 'mensal' AND status = 'used'
+       ORDER BY used_at DESC`,
+      [student.id]
+    );
+    if (!lastMonthly || !lastMonthly.used_at) {
+      monthlyAvailable = true;
+    } else {
+      const next = new Date(lastMonthly.used_at).getTime() + 30 * 86400000;
+      monthlyAvailable = Date.now() >= next;
+      monthlyNextAt = monthlyAvailable ? null : new Date(next).toISOString();
+    }
+  }
+  const windowUntil = student.ficha_window_until || null;
+  const windowOpen = Boolean(windowUntil && new Date(windowUntil) > new Date());
+  const pending = await get(
+    `SELECT * FROM student_subscription_requests
+     WHERE student_id = $1 AND status = 'pending' ORDER BY created_at DESC`,
+    [student.id]
+  );
+  return {
+    planStatus: ent.status,
+    planPaidUntil: ent.planPaidUntil,
+    creditsAvailable: credits.length,
+    creditsBySource: credits.reduce((acc, c) => {
+      acc[c.source] = (acc[c.source] || 0) + 1;
+      return acc;
+    }, {}),
+    monthlyFichaAvailable: monthlyAvailable,
+    monthlyFichaNextAt: monthlyNextAt,
+    fichaWindowUntil: windowOpen ? windowUntil : null,
+    canReceiveFicha: windowOpen || monthlyAvailable || credits.length > 0,
+    pendingRequest: pending
+      ? {
+          id: pending.id,
+          kind: pending.kind,
+          amountCents: pending.amount_cents,
+          createdAt: pending.created_at,
+        }
+      : null,
+  };
+}
+
+// Consome o direito a uma ficha nova para o aluno (criar treino/modelo/cópia).
+// Ordem: janela de montagem aberta (mesma ficha, 7 dias) → ficha mensal do
+// plano → crédito disponível (inicial/avulsa). Retorna a origem ou null se
+// o aluno não tem direito (quem chama responde 403 FICHA_REQUIRED).
+async function consumeFichaCredit(student) {
+  const status = await studentFichaStatus(student);
+  if (status.fichaWindowUntil) return { source: 'janela' };
+  const windowUntil = addDaysIso(7);
+  if (status.monthlyFichaAvailable) {
+    await run(
+      `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at, used_at)
+       VALUES ($1,$2,'mensal','used',$3,$4)`,
+      [student.id, student.trainer_id, nowIso(), nowIso()]
+    );
+    await run('UPDATE students SET ficha_window_until = $1 WHERE id = $2', [windowUntil, student.id]);
+    return { source: 'mensal' };
+  }
+  const credit = await get(
+    `SELECT * FROM ficha_credits WHERE student_id = $1 AND status = 'available'
+     ORDER BY created_at ASC, id ASC`,
+    [student.id]
+  );
+  if (credit) {
+    await run(
+      "UPDATE ficha_credits SET status = 'used', used_at = $1 WHERE id = $2",
+      [nowIso(), credit.id]
+    );
+    await run('UPDATE students SET ficha_window_until = $1 WHERE id = $2', [windowUntil, student.id]);
+    return { source: credit.source };
+  }
+  return null;
+}
+
+const FICHA_REQUIRED_MSG =
+  'Este aluno não tem ficha disponível. Ele pode assinar o Plano do Aluno (R$ 29,90/mês, com 1 ficha nova por mês) ou comprar uma ficha avulsa (R$ 79,90 — no mercado custa cerca de R$ 100). Editar os treinos que ele já tem continua liberado.';
 
 // ---------------------------------------------------------------- autenticação
 
@@ -210,9 +346,13 @@ router.get('/auth/me', requireAuth, async (req, res, next) => {
     }
     const student = req.auth.user;
     const trainer = await get('SELECT id, name, gym FROM trainers WHERE id = $1', [student.trainer_id]);
+    const entitlement = getStudentEntitlement(student);
+    const ficha = await studentFichaStatus(student);
     return res.json({
       user: studentPublic(student),
       trainer: trainer ? { id: trainer.id, name: trainer.name, gym: trainer.gym || null } : null,
+      entitlement,
+      ficha,
     });
   } catch (err) {
     return next(err);
@@ -323,20 +463,32 @@ router.post('/students', requireAuth, requireTrainer, async (req, res, next) => 
       [trainer.id, name, email, hashPassword(tempPassword), true, true, nowIso()]
     );
     const student = await get('SELECT * FROM students WHERE id = $1', [inserted.lastID]);
+    // Primeira ficha grátis (onboarding): o personal monta a ficha inicial e
+    // a renovação vira a venda do Plano do Aluno ou da ficha avulsa.
+    await run(
+      `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at)
+       VALUES ($1,$2,'inicial','available',$3)`,
+      [student.id, trainer.id, nowIso()]
+    );
     return res.status(201).json(studentPublic(student));
   } catch (err) {
     return next(err);
   }
 });
 
-// GET /api/students — só os alunos do personal.
+// GET /api/students — só os alunos do personal, com plano e ficha de cada um.
 router.get('/students', requireAuth, requireTrainer, async (req, res, next) => {
   try {
     const rows = await query(
       'SELECT * FROM students WHERE trainer_id = $1 ORDER BY name',
       [req.auth.userId]
     );
-    return res.json(rows.map(studentPublic));
+    const out = [];
+    for (const s of rows) {
+      const ficha = await studentFichaStatus(s);
+      out.push({ ...studentPublic(s), ficha });
+    }
+    return res.json(out);
   } catch (err) {
     return next(err);
   }
@@ -353,7 +505,8 @@ router.get('/students/:id', requireAuth, async (req, res, next) => {
     if (!isOwnerTrainer && !isSelf) {
       return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a este aluno.');
     }
-    return res.json(studentPublic(student));
+    const ficha = await studentFichaStatus(student);
+    return res.json({ ...studentPublic(student), ficha });
   } catch (err) {
     return next(err);
   }
@@ -437,10 +590,23 @@ router.get('/exercises', requireAuth, async (req, res, next) => {
     const { group, q } = req.query;
     const trainerId =
       req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
+    // Catálogo completo (504) é recurso pago: personal Grátis e aluno sem
+    // plano veem os 120 exercícios originais + os próprios do personal.
+    // O vídeo dos treinos que o aluno já tem continua acessível pela
+    // execução (GET /exercises/:id não é travado).
+    const fullCatalog =
+      req.auth.userType === 'trainer'
+        ? trainerFeatures(req.auth.user).fullCatalog
+        : getStudentEntitlement(req.auth.user).features.fullCatalog;
 
     let sql = 'SELECT * FROM exercises WHERE (created_by_trainer_id IS NULL OR created_by_trainer_id = $1)';
     const params = [trainerId];
     let n = 1;
+    if (!fullCatalog) {
+      n += 1;
+      sql += ` AND (created_by_trainer_id IS NOT NULL OR id <= $${n})`;
+      params.push(FREE_CATALOG_LIMIT);
+    }
     if (group) {
       n += 1;
       sql += ` AND group_name = $${n}`;
@@ -546,6 +712,9 @@ router.post('/templates/:id/apply', requireAuth, requireTrainer, async (req, res
     const tplRow = await get('SELECT * FROM templates WHERE id = $1', [req.params.id]);
     if (!tplRow) return bad(res, 404, 'NOT_FOUND', 'Modelo não encontrado.');
     const tpl = JSON.parse(tplRow.data);
+    // Aplicar modelo = entregar ficha nova: consome o crédito do aluno.
+    const ficha = await consumeFichaCredit(student);
+    if (!ficha) return bad(res, 403, 'FICHA_REQUIRED', FICHA_REQUIRED_MSG);
 
     const workoutIds = await withTransaction(async (tx) => {
       const ids = [];
@@ -635,6 +804,10 @@ router.post('/workouts', requireAuth, requireTrainer, async (req, res, next) => 
     if (!Array.isArray(items) || items.length === 0) {
       return bad(res, 400, 'VALIDATION', 'Informe ao menos um exercício (items).');
     }
+    // Treino novo = ficha nova (a janela de 7 dias cobre montar A/B/C da
+    // mesma ficha). Editar treino existente (PUT) não consome crédito.
+    const ficha = await consumeFichaCredit(student);
+    if (!ficha) return bad(res, 403, 'FICHA_REQUIRED', FICHA_REQUIRED_MSG);
     const workoutId = await withTransaction(async (tx) => {
       const inserted = await tx.run(
         `INSERT INTO workouts (trainer_id, student_id, name, template_id, created_at)
@@ -738,6 +911,10 @@ router.post('/workouts/:id/duplicate', requireAuth, requireTrainer, async (req, 
       [req.params.id, req.auth.userId]
     );
     if (!workout) return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
+    // Duplicar também entrega treino novo: consome crédito de ficha do aluno.
+    const student = await studentOfTrainer(workout.student_id, req.auth.userId);
+    const ficha = student ? await consumeFichaCredit(student) : null;
+    if (!ficha) return bad(res, 403, 'FICHA_REQUIRED', FICHA_REQUIRED_MSG);
     const items = await query(
       'SELECT * FROM workout_items WHERE workout_id = $1 ORDER BY position',
       [workout.id]
@@ -1189,6 +1366,13 @@ router.get('/checkins', requireAuth, async (req, res, next) => {
 // personal e aluno.
 router.post('/assistant/ask', requireAuth, async (req, res, next) => {
   try {
+    // Assistente TT é recurso pago dos dois lados: personal Grátis e aluno
+    // sem plano recebem o convite de upgrade/assinatura.
+    if (req.auth.userType === 'trainer') {
+      if (!requireTrainerFeature(res, req.auth.user, 'assistant')) return;
+    } else if (!requireStudentPlan(res, req.auth.user)) {
+      return;
+    }
     const { question } = req.body || {};
     if (!question || !String(question).trim()) {
       return bad(res, 400, 'VALIDATION', 'Escreva sua pergunta.');
@@ -1205,6 +1389,7 @@ router.post('/assistant/ask', requireAuth, async (req, res, next) => {
 // personal. O personal revisa na tela e aplica com POST /api/workouts.
 router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) => {
   try {
+    if (!requireTrainerFeature(res, req.auth.user, 'aiWorkout')) return;
     const { studentId, goal, level, daysPerWeek, sessionMinutes, equipment, restrictions, focus } = req.body || {};
     if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
     const student = await studentOfTrainer(studentId, req.auth.userId);
@@ -1232,6 +1417,7 @@ router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) =
 // atribuindo com POST /api/diet/assign. Nada vai pro aluno sem aprovação.
 router.post('/ai/diet', requireAuth, requireTrainer, async (req, res, next) => {
   try {
+    if (!requireTrainerFeature(res, req.auth.user, 'aiDiet')) return;
     const { studentId, goal, sex, weightKg, heightCm, age, activity, mealsPerDay, restrictions, avoidFoods } = req.body || {};
     if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
     const student = await studentOfTrainer(studentId, req.auth.userId);
@@ -1373,6 +1559,15 @@ router.post('/diet/assign', requireAuth, requireTrainer, async (req, res, next) 
     if (!plan) return bad(res, 404, 'NOT_FOUND', 'Plano não encontrado.');
     const student = await studentOfTrainer(studentId, req.auth.userId);
     if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    // Dieta é recurso do Plano do Aluno: sem plano ativo, não atribui.
+    if (getStudentEntitlement(student).status !== 'paid') {
+      return bad(
+        res,
+        403,
+        'STUDENT_PLAN_REQUIRED',
+        'A dieta faz parte do Plano do Aluno (R$ 29,90/mês). Este aluno ainda não assinou — ele pode assinar na tela Assinatura do app dele.'
+      );
+    }
     await run(
       `INSERT INTO diet_assignments (trainer_id, student_id, plan_id, created_at)
        VALUES ($1,$2,$3,$4)
@@ -1393,6 +1588,7 @@ router.get('/diet/me', requireAuth, async (req, res, next) => {
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno vê o próprio plano alimentar.');
     }
+    if (!requireStudentPlan(res, req.auth.user)) return;
     const asg = await get(
       'SELECT * FROM diet_assignments WHERE student_id = $1',
       [req.auth.userId]
@@ -1421,6 +1617,7 @@ router.post('/diet/checkin', requireAuth, async (req, res, next) => {
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra o check-in das refeições.');
     }
+    if (!requireStudentPlan(res, req.auth.user)) return;
     const { mealIndex, status, date } = req.body || {};
     const d = date ? String(date).slice(0, 10) : todayStr();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
@@ -1714,7 +1911,8 @@ router.post('/charges/:id/mark-pending', requireAuth, requireTrainer, async (req
 
 // ---------------------------------------------------------------- planos
 
-// GET /api/plans — público: planos, preços, limites e taxas por cobrança.
+// GET /api/plans — público: planos do personal, plano do aluno, ficha
+// avulsa, preços, limites, recursos e taxas por cobrança.
 router.get('/plans', (req, res) => {
   return res.json({
     plans: PLAN_LIST.map((p) => ({
@@ -1724,7 +1922,25 @@ router.get('/plans', (req, res) => {
       priceLabel: p.priceLabel,
       studentLimit: p.studentLimit,
       description: p.description,
+      features: p.features || [],
     })),
+    studentPlan: {
+      id: STUDENT_PLAN.id,
+      name: STUDENT_PLAN.name,
+      priceCents: STUDENT_PLAN.priceCents,
+      priceLabel: STUDENT_PLAN.priceLabel,
+      description: STUDENT_PLAN.description,
+      features: STUDENT_PLAN.features,
+    },
+    fichaAvulsa: {
+      id: FICHA_AVULSA.id,
+      name: FICHA_AVULSA.name,
+      priceCents: FICHA_AVULSA.priceCents,
+      priceLabel: FICHA_AVULSA.priceLabel,
+      trainerSharePct: FICHA_AVULSA.trainerSharePct,
+      platformSharePct: FICHA_AVULSA.platformSharePct,
+      description: FICHA_AVULSA.description,
+    },
     fees: FEES,
     trialDays: 21,
   });
@@ -1759,6 +1975,7 @@ router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) 
       trialDaysLeft: entitlement.trialDaysLeft,
       studentLimit: entitlement.studentLimit,
       activeStudents: active,
+      features: entitlement.features,
       pendingRequest: pending
         ? { id: pending.id, plan: pending.plan, amountCents: pending.amount_cents, createdAt: pending.created_at }
         : null,
@@ -1795,6 +2012,166 @@ router.post('/subscription/request', requireAuth, requireTrainer, async (req, re
       amountCents: row.amount_cents,
       status: row.status,
       createdAt: row.created_at,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ------------------------------------------------- plano do aluno e ficha avulsa
+// Mesmo fluxo manual da assinatura do personal: o aluno pede a liberação,
+// paga via Pix fora do app (chave do dono em /api/config) e o dono libera
+// no Painel do dono. A ficha avulsa também pode ser registrada pelo
+// personal que vendeu (Felipe é o primeiro canal), mas quem libera o
+// crédito é sempre o dono após confirmar o Pix — assim ninguém gera
+// crédito grátis e a divisão 70/30 fica registrada para o repasse.
+
+async function createStudentRequest(student, kind) {
+  const amountCents = kind === 'plano' ? STUDENT_PLAN.priceCents : FICHA_AVULSA.priceCents;
+  const existing = await get(
+    `SELECT id FROM student_subscription_requests
+     WHERE student_id = $1 AND kind = $2 AND status = 'pending'`,
+    [student.id, kind]
+  );
+  if (existing) return { conflict: true };
+  const inserted = await run(
+    `INSERT INTO student_subscription_requests
+       (student_id, trainer_id, kind, amount_cents, status, created_at, decided_at)
+     VALUES ($1,$2,$3,$4,'pending',$5,NULL) RETURNING id`,
+    [student.id, student.trainer_id, kind, amountCents, nowIso()]
+  );
+  if (kind === 'ficha_avulsa') {
+    const split = fichaAvulsaSplit(amountCents);
+    await run(
+      `INSERT INTO ficha_sales
+         (student_id, trainer_id, request_id, amount_cents, trainer_share_cents,
+          platform_share_cents, status, created_at, decided_at)
+       VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,NULL)`,
+      [
+        student.id,
+        student.trainer_id,
+        inserted.lastID,
+        split.amountCents,
+        split.trainerShareCents,
+        split.platformShareCents,
+        nowIso(),
+      ]
+    );
+  }
+  const row = await get('SELECT * FROM student_subscription_requests WHERE id = $1', [inserted.lastID]);
+  return { request: row };
+}
+
+function studentRequestPublic(r) {
+  return {
+    id: r.id,
+    studentId: r.student_id,
+    trainerId: r.trainer_id,
+    kind: r.kind,
+    amountCents: r.amount_cents,
+    status: r.status,
+    createdAt: r.created_at,
+  };
+}
+
+// GET /api/student/subscription — situação do plano e das fichas do aluno.
+router.get('/student/subscription', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno vê a própria assinatura.');
+    }
+    const student = req.auth.user;
+    const ficha = await studentFichaStatus(student);
+    return res.json({
+      ...ficha,
+      studentPlan: {
+        priceCents: STUDENT_PLAN.priceCents,
+        priceLabel: STUDENT_PLAN.priceLabel,
+        features: STUDENT_PLAN.features,
+      },
+      fichaAvulsa: {
+        priceCents: FICHA_AVULSA.priceCents,
+        priceLabel: FICHA_AVULSA.priceLabel,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/student/subscription/request {kind: 'plano'|'ficha_avulsa'}
+router.post('/student/subscription/request', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno pede a própria assinatura.');
+    }
+    const kind = (req.body || {}).kind;
+    if (kind !== 'plano' && kind !== 'ficha_avulsa') {
+      return bad(res, 400, 'VALIDATION', 'Tipo inválido. Use "plano" ou "ficha_avulsa".');
+    }
+    const { request, conflict } = await createStudentRequest(req.auth.user, kind);
+    if (conflict) {
+      return bad(res, 409, 'PENDING_EXISTS', 'Você já tem um pedido aguardando liberação.');
+    }
+    return res.status(201).json(studentRequestPublic(request));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/trainer/students/:id/ficha-avulsa — o personal registra a venda
+// da ficha avulsa para o aluno dele. O crédito só entra quando o dono
+// confirmar o Pix e liberar no painel (divisão 70/30 registrada na venda).
+router.post('/trainer/students/:id/ficha-avulsa', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const student = await studentOfTrainer(req.params.id, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const { request, conflict } = await createStudentRequest(student, 'ficha_avulsa');
+    if (conflict) {
+      return bad(res, 409, 'PENDING_EXISTS', 'Este aluno já tem uma ficha avulsa aguardando liberação.');
+    }
+    const split = fichaAvulsaSplit();
+    return res.status(201).json({
+      ...studentRequestPublic(request),
+      studentName: student.name,
+      trainerShareCents: split.trainerShareCents,
+      platformShareCents: split.platformShareCents,
+      message:
+        'Venda registrada. O aluno paga via Pix para a plataforma e, ao liberar, você recebe 70% do valor.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/trainer/ficha-sales — vendas de ficha avulsa do personal e quanto
+// ele tem a receber (70% das vendas liberadas).
+router.get('/trainer/ficha-sales', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const rows = await query(
+      `SELECT fs.*, s.name AS student_name FROM ficha_sales fs
+       JOIN students s ON s.id = fs.student_id
+       WHERE fs.trainer_id = $1 ORDER BY fs.created_at DESC`,
+      [req.auth.userId]
+    );
+    const approved = rows.filter((r) => r.status === 'approved');
+    return res.json({
+      sales: rows.map((r) => ({
+        id: r.id,
+        studentId: r.student_id,
+        studentName: r.student_name,
+        amountCents: r.amount_cents,
+        trainerShareCents: r.trainer_share_cents,
+        platformShareCents: r.platform_share_cents,
+        status: r.status,
+        createdAt: r.created_at,
+        decidedAt: r.decided_at,
+      })),
+      totals: {
+        approvedCount: approved.length,
+        trainerShareCents: approved.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
+        pendingCount: rows.filter((r) => r.status === 'pending').length,
+      },
     });
   } catch (err) {
     return next(err);
@@ -1961,6 +2338,59 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
         decidedAt: r.decided_at,
         planPaidUntil: r.plan_paid_until,
       }));
+
+    // Pedidos dos alunos: plano R$ 29,90/mês e ficha avulsa R$ 79,90.
+    const studentPendingRows = await query(
+      `SELECT ssr.*, s.name AS student_name, s.email AS student_email,
+              t.name AS trainer_name
+       FROM student_subscription_requests ssr
+       JOIN students s ON s.id = ssr.student_id
+       JOIN trainers t ON t.id = ssr.trainer_id
+       WHERE ssr.status = 'pending' ORDER BY ssr.created_at ASC`
+    );
+    const studentActiveRows = await query(
+      `SELECT s.id, s.name AS student_name, s.email AS student_email,
+              s.plan_paid_until, t.name AS trainer_name
+       FROM students s JOIN trainers t ON t.id = s.trainer_id
+       WHERE s.plan_paid_until IS NOT NULL ORDER BY s.plan_paid_until DESC`
+    );
+    const studentActive = studentActiveRows
+      .filter((r) => r.plan_paid_until && new Date(r.plan_paid_until) > now)
+      .map((r) => ({
+        studentId: r.id,
+        studentName: r.student_name,
+        studentEmail: r.student_email,
+        trainerName: r.trainer_name,
+        amountCents: STUDENT_PLAN.priceCents,
+        planPaidUntil: r.plan_paid_until,
+      }));
+
+    // Fichas avulsas: vendas e quanto repassar a cada personal (70%).
+    const saleRows = await query(
+      `SELECT fs.*, s.name AS student_name, t.name AS trainer_name
+       FROM ficha_sales fs
+       JOIN students s ON s.id = fs.student_id
+       JOIN trainers t ON t.id = fs.trainer_id
+       ORDER BY fs.created_at DESC`
+    );
+    const approvedSales = saleRows.filter((r) => r.status === 'approved');
+    const owedByTrainer = {};
+    for (const r of approvedSales) {
+      const key = r.trainer_id;
+      if (!owedByTrainer[key]) {
+        owedByTrainer[key] = {
+          trainerId: r.trainer_id,
+          trainerName: r.trainer_name,
+          sales: 0,
+          trainerShareCents: 0,
+          platformShareCents: 0,
+        };
+      }
+      owedByTrainer[key].sales += 1;
+      owedByTrainer[key].trainerShareCents += Number(r.trainer_share_cents);
+      owedByTrainer[key].platformShareCents += Number(r.platform_share_cents);
+    }
+
     return res.json({
       pending: pendingRows.map((r) => ({
         id: r.id,
@@ -1972,6 +2402,38 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
         createdAt: r.created_at,
       })),
       active,
+      studentPending: studentPendingRows.map((r) => ({
+        id: r.id,
+        studentId: r.student_id,
+        studentName: r.student_name,
+        studentEmail: r.student_email,
+        trainerName: r.trainer_name,
+        kind: r.kind,
+        amountCents: r.amount_cents,
+        createdAt: r.created_at,
+      })),
+      studentActive,
+      fichaSales: {
+        sales: saleRows.map((r) => ({
+          id: r.id,
+          studentName: r.student_name,
+          trainerName: r.trainer_name,
+          amountCents: r.amount_cents,
+          trainerShareCents: r.trainer_share_cents,
+          platformShareCents: r.platform_share_cents,
+          status: r.status,
+          createdAt: r.created_at,
+          decidedAt: r.decided_at,
+        })),
+        totals: {
+          approvedCount: approvedSales.length,
+          grossCents: approvedSales.reduce((a, r) => a + Number(r.amount_cents), 0),
+          trainerShareCents: approvedSales.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
+          platformShareCents: approvedSales.reduce((a, r) => a + Number(r.platform_share_cents), 0),
+          pendingCount: saleRows.filter((r) => r.status === 'pending').length,
+        },
+        owedByTrainer: Object.values(owedByTrainer),
+      },
     });
   } catch (err) {
     return next(err);
@@ -2024,6 +2486,91 @@ router.post('/owner/subscriptions/:id/reject', requireAuth, requireOwner, async 
       [decidedAt, request.id]
     );
     return res.json({ id: request.id, status: 'rejected', decidedAt });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/owner/student-requests/:id/release — aprova o pedido do aluno:
+// 'plano' soma 30 dias ao plano do aluno; 'ficha_avulsa' credita 1 ficha
+// extra e marca a venda como aprovada (divisão 70/30 registrada).
+router.post('/owner/student-requests/:id/release', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const request = await get(
+      'SELECT * FROM student_subscription_requests WHERE id = $1',
+      [req.params.id]
+    );
+    if (!request) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
+    if (request.status !== 'pending') {
+      return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
+    }
+    const student = await get('SELECT * FROM students WHERE id = $1', [request.student_id]);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const decidedAt = nowIso();
+    let planPaidUntil = student.plan_paid_until || null;
+    await withTransaction(async (tx) => {
+      await tx.run(
+        "UPDATE student_subscription_requests SET status = 'approved', decided_at = $1 WHERE id = $2",
+        [decidedAt, request.id]
+      );
+      if (request.kind === 'plano') {
+        const base =
+          student.plan_paid_until && new Date(student.plan_paid_until) > new Date()
+            ? new Date(student.plan_paid_until).getTime()
+            : Date.now();
+        planPaidUntil = new Date(base + 30 * 86400000).toISOString();
+        await tx.run('UPDATE students SET plan_paid_until = $1 WHERE id = $2', [
+          planPaidUntil,
+          student.id,
+        ]);
+      } else {
+        await tx.run(
+          `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at)
+           VALUES ($1,$2,'avulsa','available',$3)`,
+          [student.id, student.trainer_id, decidedAt]
+        );
+        await tx.run(
+          "UPDATE ficha_sales SET status = 'approved', decided_at = $1 WHERE request_id = $2",
+          [decidedAt, request.id]
+        );
+      }
+    });
+    return res.json({
+      id: request.id,
+      status: 'approved',
+      kind: request.kind,
+      studentId: student.id,
+      planPaidUntil,
+      decidedAt,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/owner/student-requests/:id/reject
+router.post('/owner/student-requests/:id/reject', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const request = await get(
+      'SELECT * FROM student_subscription_requests WHERE id = $1',
+      [req.params.id]
+    );
+    if (!request) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
+    if (request.status !== 'pending') {
+      return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
+    }
+    const decidedAt = nowIso();
+    await withTransaction(async (tx) => {
+      await tx.run(
+        "UPDATE student_subscription_requests SET status = 'rejected', decided_at = $1 WHERE id = $2",
+        [decidedAt, request.id]
+      );
+      await tx.run(
+        "UPDATE ficha_sales SET status = 'rejected', decided_at = $1 WHERE request_id = $2",
+        [decidedAt, request.id]
+      );
+    });
+    return res.json({ id: request.id, status: 'rejected', kind: request.kind, decidedAt });
   } catch (err) {
     return next(err);
   }
