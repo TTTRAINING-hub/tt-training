@@ -18,7 +18,6 @@ const {
   PLAN_LIST,
   STUDENT_PLAN,
   FICHA_AVULSA,
-  FREE_CATALOG_LIMIT,
   FEES,
   feeForMethod,
   getEntitlement,
@@ -154,35 +153,14 @@ async function checkStudentLimit(res, trainer) {
   return entitlement;
 }
 
-// ------------------------------------------------------- travas de recursos
-// Monetização (2026-12-14): personal Grátis (trial vencido) tem catálogo
-// reduzido e não usa IA/Assistente; aluno sem plano não recebe ficha nova,
-// dieta nem Assistente. Trial e planos pagos: tudo liberado. As travas são
-// aqui no servidor; o frontend só mostra o convite de upgrade.
-
-const UPGRADE_TRAINER_MSG =
-  'Este recurso é dos planos pagos. No Essencial (R$ 39/mês) você libera o catálogo completo com 504 vídeos, a IA que monta treino e dieta e o Assistente TT.';
-
-function trainerFeatures(trainer) {
-  return getEntitlement(trainer, 0).features;
-}
-
-// Se o personal não tem o recurso, responde 403 PLAN_REQUIRED e retorna false.
-function requireTrainerFeature(res, trainer, feature) {
-  if (trainerFeatures(trainer)[feature]) return true;
-  bad(res, 403, 'PLAN_REQUIRED', UPGRADE_TRAINER_MSG);
-  return false;
-}
-
-const STUDENT_PLAN_MSG =
-  'Este recurso é do Plano do Aluno (R$ 29,90/mês): 1 ficha nova por mês, dieta, Assistente TT e catálogo completo. Uma ficha avulsa custa cerca de R$ 100 no mercado.';
-
-// Se o aluno não tem plano ativo, responde 403 STUDENT_PLAN_REQUIRED.
-function requireStudentPlan(res, student) {
-  if (getStudentEntitlement(student).status === 'paid') return true;
-  bad(res, 403, 'STUDENT_PLAN_REQUIRED', STUDENT_PLAN_MSG);
-  return false;
-}
+// ------------------------------------------------------- ficha do aluno
+// Monetização (correção do Flavio, 2026-12-14): nenhum recurso é travado.
+// Vídeos (504), Assistente TT (só dicas), dieta, chat e check-in são livres
+// para personal e aluno em qualquer plano. A receita vem só da ficha:
+// pacote mensal do aluno (R$ 29,90, 1 ficha/ciclo) ou ficha avulsa
+// (R$ 79,90). Entregar treino novo (manual, modelo ou gerado por IA)
+// consome a ficha do aluno; sem ficha, 403 FICHA_REQUIRED. A IA monta para
+// o personal revisar — aplicar é que entrega, e aplicar consome a ficha.
 
 // Situação de ficha do aluno: créditos disponíveis, ficha mensal do ciclo,
 // janela de montagem aberta e pedido pendente.
@@ -242,7 +220,7 @@ async function studentFichaStatus(student) {
 
 // Consome o direito a uma ficha nova para o aluno (criar treino/modelo/cópia).
 // Ordem: janela de montagem aberta (mesma ficha, 7 dias) → ficha mensal do
-// plano → crédito disponível (inicial/avulsa). Retorna a origem ou null se
+// plano → crédito avulso disponível. Retorna a origem ou null se
 // o aluno não tem direito (quem chama responde 403 FICHA_REQUIRED).
 async function consumeFichaCredit(student) {
   const status = await studentFichaStatus(student);
@@ -463,13 +441,8 @@ router.post('/students', requireAuth, requireTrainer, async (req, res, next) => 
       [trainer.id, name, email, hashPassword(tempPassword), true, true, nowIso()]
     );
     const student = await get('SELECT * FROM students WHERE id = $1', [inserted.lastID]);
-    // Primeira ficha grátis (onboarding): o personal monta a ficha inicial e
-    // a renovação vira a venda do Plano do Aluno ou da ficha avulsa.
-    await run(
-      `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at)
-       VALUES ($1,$2,'inicial','available',$3)`,
-      [student.id, trainer.id, nowIso()]
-    );
+    // Sem ficha grátis: para receber a primeira ficha, o aluno assina o
+    // pacote mensal ou compra a ficha avulsa.
     return res.status(201).json(studentPublic(student));
   } catch (err) {
     return next(err);
@@ -590,23 +563,11 @@ router.get('/exercises', requireAuth, async (req, res, next) => {
     const { group, q } = req.query;
     const trainerId =
       req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
-    // Catálogo completo (504) é recurso pago: personal Grátis e aluno sem
-    // plano veem os 120 exercícios originais + os próprios do personal.
-    // O vídeo dos treinos que o aluno já tem continua acessível pela
-    // execução (GET /exercises/:id não é travado).
-    const fullCatalog =
-      req.auth.userType === 'trainer'
-        ? trainerFeatures(req.auth.user).fullCatalog
-        : getStudentEntitlement(req.auth.user).features.fullCatalog;
-
+    // Vídeo não é ficha: catálogo completo (504) liberado para todos,
+    // personal Grátis e aluno sem plano inclusive.
     let sql = 'SELECT * FROM exercises WHERE (created_by_trainer_id IS NULL OR created_by_trainer_id = $1)';
     const params = [trainerId];
     let n = 1;
-    if (!fullCatalog) {
-      n += 1;
-      sql += ` AND (created_by_trainer_id IS NOT NULL OR id <= $${n})`;
-      params.push(FREE_CATALOG_LIMIT);
-    }
     if (group) {
       n += 1;
       sql += ` AND group_name = $${n}`;
@@ -1366,13 +1327,8 @@ router.get('/checkins', requireAuth, async (req, res, next) => {
 // personal e aluno.
 router.post('/assistant/ask', requireAuth, async (req, res, next) => {
   try {
-    // Assistente TT é recurso pago dos dois lados: personal Grátis e aluno
-    // sem plano recebem o convite de upgrade/assinatura.
-    if (req.auth.userType === 'trainer') {
-      if (!requireTrainerFeature(res, req.auth.user, 'assistant')) return;
-    } else if (!requireStudentPlan(res, req.auth.user)) {
-      return;
-    }
+    // Assistente TT livre para todos: ele só dá dicas de treino e dieta,
+    // não monta ficha (ficha é o pacote mensal ou a avulsa).
     const { question } = req.body || {};
     if (!question || !String(question).trim()) {
       return bad(res, 400, 'VALIDATION', 'Escreva sua pergunta.');
@@ -1389,7 +1345,8 @@ router.post('/assistant/ask', requireAuth, async (req, res, next) => {
 // personal. O personal revisa na tela e aplica com POST /api/workouts.
 router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) => {
   try {
-    if (!requireTrainerFeature(res, req.auth.user, 'aiWorkout')) return;
+    // Ferramenta do personal, livre em qualquer plano. Gerar não entrega:
+    // aplicar ao aluno (POST /workouts) consome a ficha dele.
     const { studentId, goal, level, daysPerWeek, sessionMinutes, equipment, restrictions, focus } = req.body || {};
     if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
     const student = await studentOfTrainer(studentId, req.auth.userId);
@@ -1417,7 +1374,7 @@ router.post('/ai/workout', requireAuth, requireTrainer, async (req, res, next) =
 // atribuindo com POST /api/diet/assign. Nada vai pro aluno sem aprovação.
 router.post('/ai/diet', requireAuth, requireTrainer, async (req, res, next) => {
   try {
-    if (!requireTrainerFeature(res, req.auth.user, 'aiDiet')) return;
+    // Ferramenta do personal, livre em qualquer plano.
     const { studentId, goal, sex, weightKg, heightCm, age, activity, mealsPerDay, restrictions, avoidFoods } = req.body || {};
     if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
     const student = await studentOfTrainer(studentId, req.auth.userId);
@@ -1559,15 +1516,7 @@ router.post('/diet/assign', requireAuth, requireTrainer, async (req, res, next) 
     if (!plan) return bad(res, 404, 'NOT_FOUND', 'Plano não encontrado.');
     const student = await studentOfTrainer(studentId, req.auth.userId);
     if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
-    // Dieta é recurso do Plano do Aluno: sem plano ativo, não atribui.
-    if (getStudentEntitlement(student).status !== 'paid') {
-      return bad(
-        res,
-        403,
-        'STUDENT_PLAN_REQUIRED',
-        'A dieta faz parte do Plano do Aluno (R$ 29,90/mês). Este aluno ainda não assinou — ele pode assinar na tela Assinatura do app dele.'
-      );
-    }
+    // Dieta livre: atribuir não depende do pacote de ficha do aluno.
     await run(
       `INSERT INTO diet_assignments (trainer_id, student_id, plan_id, created_at)
        VALUES ($1,$2,$3,$4)
@@ -1588,7 +1537,6 @@ router.get('/diet/me', requireAuth, async (req, res, next) => {
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno vê o próprio plano alimentar.');
     }
-    if (!requireStudentPlan(res, req.auth.user)) return;
     const asg = await get(
       'SELECT * FROM diet_assignments WHERE student_id = $1',
       [req.auth.userId]
@@ -1617,7 +1565,6 @@ router.post('/diet/checkin', requireAuth, async (req, res, next) => {
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra o check-in das refeições.');
     }
-    if (!requireStudentPlan(res, req.auth.user)) return;
     const { mealIndex, status, date } = req.body || {};
     const d = date ? String(date).slice(0, 10) : todayStr();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
