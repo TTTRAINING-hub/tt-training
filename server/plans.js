@@ -4,12 +4,14 @@
 //  - trial: 21 dias a partir da criação da conta, alunos ilimitados, tudo liberado.
 //  - plano pago do personal (plan_paid_until no futuro): essencial até 25,
 //    pro até 60, academia ilimitado — tudo liberado.
-//  - free (trial vencido e sem plano pago): até 3 alunos ativos, catálogo
-//    reduzido (120 exercícios originais + exercícios próprios), sem IA que
-//    monta treino/dieta e sem Assistente TT.
-//  - plano do aluno (R$ 29,90/mês): 1 ficha nova por mês, dieta, Assistente
-//    TT e catálogo completo. Sem plano, o aluno executa o treino que já tem,
-//    mas não recebe ficha nova, dieta nem assistente.
+//  - free (trial vencido e sem plano pago): até 3 alunos ativos. Nenhum
+//    recurso é travado por plano: catálogo completo (504 vídeos), IA que
+//    monta treino/dieta (ferramenta do personal), Assistente TT, dieta,
+//    chat e check-in são livres para todos.
+//  - plano do aluno (R$ 29,90/mês): pacote mensal de ficha — 1 ficha nova
+//    por ciclo de 30 dias. Vídeos, dieta e dicas do Assistente TT já são
+//    livres; o que se cobra é só a ficha. Sem pacote e sem ficha avulsa, o
+//    aluno executa o treino que já tem, mas não recebe ficha nova.
 //  - ficha avulsa (R$ 79,90): 1 crédito extra de ficha, vendido pelo
 //    personal; divisão registrada de 70% personal / 30% TT Training.
 
@@ -21,12 +23,13 @@ const PLANS = {
     priceLabel: 'R$ 0',
     studentLimit: 3,
     description:
-      'Até 3 alunos ativos, catálogo com 120 exercícios e montador de treinos. IA e Assistente TT nos planos pagos.',
+      'Até 3 alunos ativos, com todos os recursos liberados: catálogo completo, IAs, Assistente TT, dieta, chat e check-in.',
     features: [
       'Até 3 alunos ativos',
-      'Catálogo com 120 exercícios em vídeo',
+      'Catálogo completo: 504 exercícios em vídeo',
+      'IA que monta treino e IA que monta dieta',
+      'Assistente TT, dieta, chat e check-in',
       'Montador de treinos e 5 modelos prontos',
-      'Chat e check-in com os alunos',
     ],
   },
   essencial: {
@@ -35,7 +38,7 @@ const PLANS = {
     priceCents: 3900,
     priceLabel: 'R$ 39/mês',
     studentLimit: 25,
-    description: 'Até 25 alunos ativos, catálogo completo e IAs liberadas.',
+    description: 'Até 25 alunos ativos, com todos os recursos liberados.',
     features: [
       'Até 25 alunos ativos',
       'Catálogo completo: 504 exercícios em vídeo',
@@ -82,13 +85,11 @@ const STUDENT_PLAN = {
   priceCents: 2990,
   priceLabel: 'R$ 29,90/mês',
   description:
-    '1 ficha nova por mês com o seu personal, dieta, Assistente TT e catálogo completo com 504 vídeos.',
+    'Pacote mensal de ficha: 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas do Assistente TT já são livres no app.',
   features: [
-    '1 ficha nova por mês',
-    'Dieta com check-in das refeições',
-    'Assistente TT para tirar dúvidas',
-    'Catálogo completo: 504 exercícios em vídeo',
-    'Chat e check-in diário',
+    '1 ficha nova por mês com o seu personal',
+    'Vídeos de treino livres (504 exercícios)',
+    'Dieta e dicas do Assistente TT livres',
   ],
 };
 
@@ -103,23 +104,16 @@ const FICHA_AVULSA = {
     'Uma ficha extra fora do ciclo mensal, montada pelo seu personal. No mercado, uma ficha custa cerca de R$ 100.',
 };
 
-// Quantos exercícios do catálogo o plano Grátis enxerga (os 120 originais).
-const FREE_CATALOG_LIMIT = 120;
-
-// Recursos por situação do personal. Trial e plano pago: tudo liberado.
+// Recursos do app: livres para todos, em qualquer plano. O plano do
+// personal só muda o limite de alunos; a receita do aluno vem só da ficha
+// (pacote mensal ou avulsa), nunca de travar vídeo, dieta ou dicas.
 const FEATURES_FULL = {
   fullCatalog: true,
   catalogLimit: null,
   aiWorkout: true,
   aiDiet: true,
   assistant: true,
-};
-const FEATURES_FREE = {
-  fullCatalog: false,
-  catalogLimit: FREE_CATALOG_LIMIT,
-  aiWorkout: false,
-  aiDiet: false,
-  assistant: false,
+  diet: true,
 };
 
 // Taxas por cobrança — só registro, sem gateway de pagamento.
@@ -190,13 +184,13 @@ function getEntitlement(trainer, activeStudents = 0) {
     trialDaysLeft: 0,
     planPaidUntil: trainer.plan_paid_until || null,
     trialUntil: trainer.trial_until,
-    features: { ...FEATURES_FREE },
+    features: { ...FEATURES_FULL },
   };
 }
 
-// Entitlement do aluno: plano ativo (plan_paid_until no futuro) libera ficha
-// mensal, dieta, assistente e catálogo completo. Sem plano, só executa o
-// treino que já tem (chat e check-in continuam, para não matar o vínculo).
+// Entitlement do aluno: plano ativo (plan_paid_until no futuro) dá direito
+// à ficha mensal do ciclo. Todo o resto (vídeos, dieta, Assistente TT,
+// chat, check-in) é livre com ou sem plano.
 function getStudentEntitlement(student) {
   const now = new Date();
   const paidUntil = student && student.plan_paid_until ? new Date(student.plan_paid_until) : null;
@@ -208,10 +202,10 @@ function getStudentEntitlement(student) {
     planPaidUntil: student ? student.plan_paid_until || null : null,
     features: {
       monthlyFicha: active,
-      diet: active,
-      assistant: active,
-      fullCatalog: active,
-      catalogLimit: active ? null : FREE_CATALOG_LIMIT,
+      diet: true,
+      assistant: true,
+      fullCatalog: true,
+      catalogLimit: null,
     },
   };
 }
@@ -231,7 +225,6 @@ module.exports = {
   PLAN_LIST,
   STUDENT_PLAN,
   FICHA_AVULSA,
-  FREE_CATALOG_LIMIT,
   FEES,
   feeForMethod,
   getEntitlement,
