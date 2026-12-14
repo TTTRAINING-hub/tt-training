@@ -4,10 +4,10 @@
 const API = '/api';
 const GROUPS = ['Peitoral','Costas','Quadríceps','Posterior de coxa','Glúteos','Ombros','Bíceps','Tríceps','Abdômen','Panturrilha','Mobilidade'];
 const PLANS_FALLBACK = [
-  { id:'gratis', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Biblioteca com 504 exercícios','Montador de treinos','5 modelos prontos'] },
-  { id:'essencial', name:'Essencial', priceCents:3900, studentLimit:25, features:['Até 25 alunos ativos','Tudo do Grátis','Avaliações e evolução','Financeiro com cobranças'] },
-  { id:'pro', name:'Pro', priceCents:5900, studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Exercícios próprios com vídeo','Suporte prioritário'] },
-  { id:'academia', name:'Academia', priceCents:9900, studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Múltiplos personais','Gestão da academia'] },
+  { id:'free', name:'Grátis', priceCents:0, studentLimit:3, features:['Até 3 alunos ativos','Catálogo com 120 exercícios em vídeo','Montador de treinos e 5 modelos prontos','Chat e check-in com os alunos'] },
+  { id:'essencial', name:'Essencial', priceCents:3900, studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
+  { id:'pro', name:'Pro', priceCents:5900, studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta'] },
+  { id:'academia', name:'Academia', priceCents:9900, studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Gestão da academia e da equipe de personais'] },
 ];
 
 const state = {
@@ -221,7 +221,25 @@ function handleApiError(e, fallback='Não foi possível concluir. Tente novament
     showLimitModal(e.message || 'Você atingiu o limite do seu plano.');
     return;
   }
+  if (e.code === 'PLAN_REQUIRED' || e.code === 'STUDENT_PLAN_REQUIRED' || e.code === 'FICHA_REQUIRED') {
+    showPlanModal(e.message, e.code);
+    return;
+  }
   toast(e.message || fallback, 'err');
+}
+function showPlanModal(msg, code) {
+  const title = code === 'FICHA_REQUIRED' ? 'Aluno sem ficha disponível'
+    : code === 'STUDENT_PLAN_REQUIRED' ? 'Recurso do Plano do Aluno' : 'Recurso dos planos pagos';
+  openModal(`<h3 class="title-ico"><span class="ico-chip tone-gold">${icon('star')}</span>${title}</h3>
+    <p class="muted">${esc(msg || '')}</p>
+    <div class="btn-row"><button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Agora não</button>
+    <button class="btn" style="flex:1" onclick="closeModal();location.hash='#/assinatura'">Ver Assinatura</button></div>`);
+}
+function upsellCard(title, text) {
+  return `<div class="card" style="border-color:rgba(255,46,62,.45)">
+    <h3 class="title-ico"><span class="ico-chip tone-gold">${icon('star')}</span>${esc(title)}</h3>
+    <p class="small muted" style="margin-top:8px">${esc(text)}</p>
+    <div class="btn-row"><a class="btn btn-sm" href="#/assinatura">Ver Assinatura</a></div></div>`;
 }
 
 function logout(silent) {
@@ -283,6 +301,7 @@ const NAV_STUDENT = [
   { hash:'#/biblioteca', icon:'dumbbell', label:'Exercícios' },
   { hash:'#/evolucao', icon:'chart', label:'Evolução' },
   { hash:'#/avaliacoes', icon:'clipboardCheck', label:'Avaliações' },
+  { hash:'#/assinatura', icon:'star', label:'Assinatura' },
 ];
 function navItems() {
   const items = isTrainer() ? [...NAV_TRAINER] : [...NAV_STUDENT];
@@ -563,6 +582,7 @@ async function renderAlunos() {
   : list.map(s => `<div class="list-item" onclick="location.hash='#/aluno/${s.id}'">
       <div class="avatar">${esc(initials(s.name))}</div>
       <div class="grow"><div class="t">${esc(s.name)}</div><div class="s">${esc(s.email||'')}</div></div>
+      ${s.planStatus === 'paid' ? '<span class="badge badge-ok">Plano do Aluno</span>' : ''}
       ${s.active === false ? '<span class="badge">Inativo</span>' : '<span class="badge badge-ok">Ativo</span>'}
       ${chev()}</div>`).join('')}`;
   $('#stu-search').addEventListener('input', e => { studentsQuery = e.target.value; renderAlunos(); const el = $('#stu-search'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); });
@@ -644,6 +664,15 @@ async function renderAluno(id) {
         : `<button class="btn btn-ghost btn-sm" onclick="toggleStudent('${s.id}',false)">Desativar</button>`}
     </div>
   </div>
+  <h3 style="margin:16px 0 8px">Plano e ficha do aluno</h3>
+  <div class="card">
+    <div class="kv"><span>Plano do Aluno (R$ 29,90/mês)</span><b>${s.planStatus === 'paid' ? 'Ativo até ' + fmtDate(s.planPaidUntil) : 'Sem plano'}</b></div>
+    <div class="kv"><span>Ficha mensal deste ciclo</span><b>${s.ficha && s.ficha.monthlyFichaAvailable ? 'Disponível' : s.planStatus === 'paid' ? 'Já usada' + (s.ficha && s.ficha.monthlyFichaNextAt ? ' · próxima em ' + fmtDate(s.ficha.monthlyFichaNextAt) : '') : '—'}</b></div>
+    <div class="kv"><span>Créditos de ficha disponíveis</span><b>${s.ficha ? s.ficha.creditsAvailable : 0}</b></div>
+    ${s.ficha && s.ficha.pendingRequest ? `<div class="kv"><span>Pedido aguardando liberação</span><b>${s.ficha.pendingRequest.kind === 'plano' ? 'Plano do Aluno' : 'Ficha avulsa'} · ${brl(s.ficha.pendingRequest.amountCents)}</b></div>` : ''}
+    <p class="small muted" style="margin-top:8px">Sem plano, o aluno executa o treino que já tem, mas não recebe ficha nova nem dieta. A ficha avulsa custa R$ 79,90 e você fica com 70% da venda.</p>
+    <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="sellFichaAvulsa('${s.id}','${esc(s.name)}')">${icon('zap')} Vender ficha avulsa (R$ 79,90)</button></div>
+  </div>
   <h3 style="margin:16px 0 8px">Treinos</h3>
   ${workouts.length === 0 ? `<div class="card muted small">Nenhum treino montado ainda. <a href="#/montador?studentId=${s.id}">Montar o primeiro treino</a> ou aplicar um <a href="#/modelos">modelo pronto</a>.</div>`
     : workouts.map(w => `<div class="list-item" onclick="location.hash='#/montador/${w.id}'">
@@ -678,6 +707,14 @@ async function renderAluno(id) {
     <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/dieta">${icon('utensils')} Ver planos e atribuir</a></div>
   </div>`;
 }
+window.sellFichaAvulsa = function(id, name) {
+  confirmModal('Vender ficha avulsa',
+    `Registrar a venda de uma ficha avulsa (R$ 79,90) para ${name}? O aluno paga via Pix para a plataforma, o dono libera o crédito e você recebe 70% (R$ 55,93).`,
+    'Registrar venda', async () => {
+      try { await apiPost(`/trainer/students/${id}/ficha-avulsa`); toast('Venda registrada! Aguardando o Pix e a liberação.'); route(); }
+      catch(e) { handleApiError(e); }
+    });
+};
 window.toggleStudent = function(id, reactivate) {
   const action = reactivate ? 'reativar' : 'desativar';
   confirmModal(reactivate ? 'Reativar aluno' : 'Desativar aluno',
@@ -710,6 +747,9 @@ async function renderBiblioteca() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Biblioteca</h1><p>${state.exercises.length} exercícios · vídeos com crédito do canal</p></div>
   ${isTrainer() ? `<button class="btn btn-sm" onclick="openCreateExercise()">${icon('plus')} Criar exercício</button>` : ''}</div>
+  ${state.exercises.length < 400 ? upsellCard('Catálogo reduzido', isTrainer()
+      ? 'Você está vendo os 120 exercícios do plano Grátis. Nos planos pagos são 504 exercícios em vídeo, além da IA que monta treino e dieta e do Assistente TT.'
+      : 'Você está vendo os 120 exercícios do acesso sem plano. No Plano do Aluno (R$ 29,90/mês) são 504 exercícios em vídeo, 1 ficha nova por mês, dieta e Assistente TT.') : ''}
   <div class="sticky-tools">
   <input class="search" id="lib-search" type="search" placeholder="Buscar exercício ou canal…" value="${esc(libQuery)}">
   <div class="chips">
@@ -1134,6 +1174,15 @@ async function renderAI() {
   const params = state.query || new URLSearchParams();
   if (params.get('studentId') && !aiForm.studentId) aiForm.studentId = params.get('studentId');
   view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Montar com IA</h1><p class="muted">Carregando…</p>`;
+  try {
+    const sub = await apiGet('/subscription').catch(() => null);
+    if (sub && sub.features && sub.features.aiWorkout === false) {
+      view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-gold">${icon('zap')}</span>Montar com IA</h1><p>A IA monta o treino completo do aluno em segundos.</p></div></div>
+      ${upsellCard('IA é recurso dos planos pagos', 'No plano Grátis você monta os treinos no montador e com os modelos prontos. No Essencial (R$ 39/mês) você libera a IA que monta treino, a IA que monta dieta, o Assistente TT e o catálogo completo com 504 vídeos.')}
+      <div class="btn-row"><a class="btn btn-ghost" href="#/montador">Montar do zero</a><a class="btn btn-ghost" href="#/modelos">Ver modelos prontos</a></div>`;
+      return;
+    }
+  } catch(_) {}
   try { await loadStudents(); await loadExercises(); } catch(e) { handleApiError(e); }
   if (aiResult) return renderAIPreview();
   const f = aiForm;
@@ -1760,7 +1809,14 @@ window.applyDietAI = async function(assign) {
 async function renderDietaAluno() {
   view().innerHTML = `<h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p class="muted">Carregando…</p>`;
   let data = null;
-  try { data = await apiGet('/diet/me'); } catch(e) { handleApiError(e); return; }
+  try { data = await apiGet('/diet/me'); } catch(e) {
+    if (e.code === 'STUDENT_PLAN_REQUIRED') {
+      view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('utensils')}</span>Dieta</h1><p>Seu plano alimentar, montado pelo seu personal.</p></div></div>
+      ${upsellCard('Dieta é do Plano do Aluno', 'Por R$ 29,90/mês você tem 1 ficha nova por mês com o seu personal, dieta com check-in das refeições, Assistente TT e o catálogo completo com 504 vídeos. Uma ficha avulsa custa cerca de R$ 100 no mercado.')}`;
+      return;
+    }
+    handleApiError(e); return;
+  }
   const plan = data.plan;
   if (!plan) {
     view().innerHTML = `
@@ -1815,6 +1871,8 @@ async function renderHomeAluno() {
   } catch(e) { handleApiError(e); }
   let ck = null;
   try { ck = await apiGet('/checkins?studentId=' + sid); } catch(_) {}
+  let stuSub = null;
+  try { stuSub = await apiGet('/student/subscription'); } catch(_) {}
   const today = workouts[0];
   const records = evo && evo.maxLoadByExercise ? Object.entries(evo.maxLoadByExercise) : [];
   const totalSets = today ? (today.items||[]).reduce((n, it) => n + (Number(it.sets)||0), 0) : 0;
@@ -1836,6 +1894,7 @@ async function renderHomeAluno() {
   ${workouts.length > 1 ? `<h3 class="section-title">Próximos treinos</h3>
     ${workouts.slice(1).map(w => `<div class="list-item" onclick="location.hash='#/execucao/${w.id}'">
       <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercícios</div></div>${chev()}</div>`).join('')}` : ''}
+  ${stuSub && stuSub.planStatus !== 'paid' ? upsellCard('Plano do Aluno: R$ 29,90/mês', '1 ficha nova por mês com o seu personal, dieta, Assistente TT e catálogo completo com 504 vídeos. Uma ficha avulsa custa cerca de R$ 100 no mercado — ou compre só a ficha por R$ 79,90.') : ''}
   ${checkinCard(ck)}
   <h3 class="section-title">Seu progresso</h3>
   <div class="grid grid-2">
@@ -2164,7 +2223,8 @@ window.markCharge = async function(id, action) {
 
 /* ---------------- ASSINATURA ---------------- */
 async function renderAssinatura() {
-  if (!isTrainer()) { location.hash = '#/home'; return; }
+  state.exercises = []; // plano pode ter mudado: recarrega o catálogo no próximo acesso
+  if (!isTrainer()) return renderAssinaturaAluno();
   view().innerHTML = `<h1>Assinatura</h1><p class="muted">Carregando…</p>`;
   let plans = [], sub = null, cfg = {};
   try {
@@ -2181,7 +2241,7 @@ async function renderAssinatura() {
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
   <div class="card transparency">
     <h3>${icon('gem')} Preço fechado, sem surpresa</h3>
-    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão, sem adicional por recurso e sem cobrança escondida. Todos os planos incluem biblioteca, montador, modelos, chat, check-in, assistente de IA e financeiro — o que muda é o limite de alunos.</p>
+    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão e sem cobrança escondida. O plano Grátis inclui até 3 alunos, catálogo com 120 exercícios, montador, modelos, chat e check-in. Os planos pagos liberam o catálogo completo com 504 vídeos, a IA que monta treino e dieta e o Assistente TT.</p>
   </div>
   <div class="card">
     <div class="kv"><span>Plano atual</span><b>${esc(sub?.plan?.name || sub?.plan || 'Grátis')}</b></div>
@@ -2215,6 +2275,10 @@ async function renderAssinatura() {
     </div>`; }).join('')}
   </div>
   <div class="card">
+    <h3>${icon('zap')} Ganhe também com o aluno</h3>
+    <p class="small muted">Seu aluno pode assinar o <b>Plano do Aluno (R$ 29,90/mês)</b> direto no app dele: 1 ficha nova por mês, dieta, Assistente TT e catálogo completo. E você pode vender <b>ficha avulsa por R$ 79,90</b> na tela de cada aluno — você fica com <b>70% da venda (R$ 55,93)</b> e a TT Training com 30%. Uma ficha no mercado custa cerca de R$ 100, então é fácil de fechar.</p>
+  </div>
+  <div class="card">
     <h3>Como funciona o pagamento</h3>
     <p class="small muted">1. Toque em “Solicitar liberação” no plano desejado.<br>
     2. Pague o valor via Pix (a chave aparece aqui na tela quando o pedido está pendente).<br>
@@ -2231,6 +2295,70 @@ window.requestPlan = function(planId, planName, priceCents) {
     });
 };
 
+/* ---------------- ASSINATURA DO ALUNO ---------------- */
+async function renderAssinaturaAluno() {
+  view().innerHTML = `<h1>Assinatura</h1><p class="muted">Carregando…</p>`;
+  let sub = null, cfg = {};
+  try {
+    sub = await apiGet('/student/subscription');
+    cfg = await apiGet('/config').catch(() => ({}));
+  } catch(e) { handleApiError(e); return; }
+  const paid = sub.planStatus === 'paid';
+  const pending = sub.pendingRequest;
+  view().innerHTML = `
+  <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e suas fichas.</p></div></div>
+  <div class="card">
+    <div class="kv"><span>Plano do Aluno</span><b>${paid ? 'Ativo até ' + fmtDate(sub.planPaidUntil) : 'Sem plano'}</b></div>
+    <div class="kv"><span>Ficha mensal deste ciclo</span><b>${sub.monthlyFichaAvailable ? 'Disponível' : paid ? 'Já usada' + (sub.monthlyFichaNextAt ? ' · próxima em ' + fmtDate(sub.monthlyFichaNextAt) : '') : '—'}</b></div>
+    <div class="kv"><span>Créditos de ficha disponíveis</span><b>${sub.creditsAvailable}</b></div>
+  </div>
+  ${pending ? `<div class="card" style="border-color:#E50914">
+    <h3>Pagamento pendente via Pix</h3>
+    <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Pague via Pix para liberar:</p>
+    ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
+    ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
+    <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
+    <div class="btn-row"><button class="btn btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(cfg.pixKey)}');toast('Chave Pix copiada!')">Copiar chave Pix</button></div>`
+    : `<p class="small muted">A chave Pix ainda não foi configurada. Fale com seu personal.</p>`}
+    <p class="small muted">Depois do pagamento, a liberação é feita pela plataforma.</p>
+  </div>` : ''}
+  <div class="grid grid-2">
+    <div class="card plan-card ${paid ? 'current' : ''}">
+      ${paid ? '<span class="badge badge-red">Plano atual</span>' : ''}
+      <h3 style="margin-top:8px">Plano do Aluno</h3>
+      <div class="plan-price">${brl(sub.studentPlan.priceCents)}<span>/mês</span></div>
+      ${(sub.studentPlan.features||[]).map(f=>`<div class="feat">${esc(f)}</div>`).join('')}
+      <p class="small muted">Uma ficha avulsa custa cerca de R$ 100 no mercado. Aqui, por R$ 29,90, você tem ficha nova todo mês e o app completo.</p>
+      <div class="btn-row"><button class="btn btn-sm" onclick="requestStudentPlan('plano')">${paid ? 'Renovar por mais 30 dias' : 'Assinar agora'}</button></div>
+    </div>
+    <div class="card plan-card">
+      <h3 style="margin-top:8px">Ficha avulsa</h3>
+      <div class="plan-price">${brl(sub.fichaAvulsa.priceCents)}<span>/ficha</span></div>
+      <div class="feat">1 ficha extra, fora do ciclo mensal</div>
+      <div class="feat">Montada pelo seu personal</div>
+      <p class="small muted">Sem assinatura: pagou, seu personal monta a ficha nova.</p>
+      <div class="btn-row"><button class="btn btn-sm" onclick="requestStudentPlan('ficha_avulsa')">Comprar ficha avulsa</button></div>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Como funciona o pagamento</h3>
+    <p class="small muted">1. Toque em assinar ou comprar a ficha.<br>
+    2. Pague o valor via Pix (a chave aparece aqui na tela quando o pedido está pendente).<br>
+    3. A plataforma confirma o Pix e libera seu plano ou seu crédito de ficha.</p>
+  </div>`;
+}
+window.requestStudentPlan = function(kind) {
+  const isPlano = kind === 'plano';
+  confirmModal(isPlano ? 'Assinar o Plano do Aluno' : 'Comprar ficha avulsa',
+    isPlano
+      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês, dieta, Assistente TT e catálogo completo. Após confirmar, pague via Pix e aguarde a liberação.'
+      : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Após confirmar, pague via Pix e aguarde a liberação do crédito.',
+    'Solicitar', async () => {
+      try { await apiPost('/student/subscription/request', { kind }); toast('Pedido enviado! Pague via Pix e aguarde a liberação.'); route(); }
+      catch(e) { handleApiError(e); }
+    });
+};
+
 /* ---------------- ASSINATURAS (dono) ---------------- */
 async function renderAssinaturas() {
   if (!isTrainer() || !state.user.isOwner) { toast('Acesso restrito ao dono da plataforma.', 'err'); location.hash = '#/resumo'; return; }
@@ -2238,6 +2366,8 @@ async function renderAssinaturas() {
   let data = { pending: [], active: [] };
   try { data = await apiGet('/owner/subscriptions'); } catch(e) { handleApiError(e); }
   const pending = data.pending || [], active = data.active || [];
+  const studentPending = data.studentPending || [], studentActive = data.studentActive || [];
+  const fichaSales = data.fichaSales || { sales: [], totals: {}, owedByTrainer: [] };
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinaturas</h1><p>Libere os planos após confirmar o Pix.</p></div></div>
   <h3 style="margin:16px 0 8px">Pedidos pendentes (${pending.length})</h3>
@@ -2252,6 +2382,38 @@ async function renderAssinaturas() {
         <button class="btn btn-ghost btn-sm" onclick="ownerSubAction('${s.id}','reject')">Recusar</button>
       </div>
     </div>`).join('')}
+  <h3 style="margin:16px 0 8px">Pedidos de alunos (${studentPending.length})</h3>
+  ${studentPending.length === 0 ? '<div class="card muted small">Nenhum pedido de aluno pendente.</div>' : ''}
+  ${studentPending.map(s => `<div class="card">
+      <b>${esc(s.studentName || 'Aluno')}</b> <span class="muted small">· aluno de ${esc(s.trainerName || '')}</span>
+      <div class="kv"><span>Pedido</span><b>${s.kind === 'plano' ? 'Plano do Aluno (R$ 29,90/mês)' : 'Ficha avulsa (R$ 79,90)'}</b></div>
+      <div class="kv"><span>Valor</span><b>${brl(s.amountCents ?? 0)}</b></div>
+      <div class="kv"><span>Solicitado em</span><b>${fmtDateTime(s.createdAt)}</b></div>
+      <div class="btn-row">
+        <button class="btn btn-sm" onclick="ownerStudentAction('${s.id}','release')">Liberar</button>
+        <button class="btn btn-ghost btn-sm" onclick="ownerStudentAction('${s.id}','reject')">Recusar</button>
+      </div>
+    </div>`).join('')}
+  <h3 style="margin:16px 0 8px">Alunos assinantes (${studentActive.length})</h3>
+  ${studentActive.length === 0 ? '<div class="card muted small">Nenhum aluno assinante ainda.</div>' : ''}
+  ${studentActive.map(s => `<div class="card">
+      <b>${esc(s.studentName || 'Aluno')}</b> <span class="muted small">· aluno de ${esc(s.trainerName || '')}</span>
+      <div class="kv"><span>Plano do Aluno</span><b>${brl(s.amountCents ?? 2990)}/mês</b></div>
+      <div class="kv"><span>Vencimento</span><b>${fmtDate(s.planPaidUntil)}</b></div>
+    </div>`).join('')}
+  <h3 style="margin:16px 0 8px">Fichas avulsas vendidas</h3>
+  <div class="card">
+    <div class="kv"><span>Vendas liberadas</span><b>${fichaSales.totals.approvedCount || 0}</b></div>
+    <div class="kv"><span>Total vendido</span><b>${brl(fichaSales.totals.grossCents || 0)}</b></div>
+    <div class="kv"><span>A repassar aos personais (70%)</span><b>${brl(fichaSales.totals.trainerShareCents || 0)}</b></div>
+    <div class="kv"><span>Parte da TT Training (30%)</span><b>${brl(fichaSales.totals.platformShareCents || 0)}</b></div>
+    ${(fichaSales.owedByTrainer||[]).map(o => `<div class="kv"><span>${esc(o.trainerName)} · ${o.sales} venda(s)</span><b>repassar ${brl(o.trainerShareCents)}</b></div>`).join('')}
+  </div>
+  ${(fichaSales.sales||[]).slice(0,10).map(s => `<div class="card">
+      <b>${esc(s.studentName || 'Aluno')}</b> <span class="muted small">· vendido por ${esc(s.trainerName || '')}</span>
+      <div class="kv"><span>Valor</span><b>${brl(s.amountCents)} · personal ${brl(s.trainerShareCents)} · TT ${brl(s.platformShareCents)}</b></div>
+      <div class="kv"><span>Status</span><b>${s.status === 'approved' ? 'Liberada' : s.status === 'rejected' ? 'Recusada' : 'Aguardando Pix'}</b></div>
+    </div>`).join('')}
   <h3 style="margin:16px 0 8px">Assinaturas ativas (${active.length})</h3>
   ${active.length === 0 ? '<div class="card muted small">Nenhuma assinatura ativa.</div>' : ''}
   ${active.map(s => `<div class="card">
@@ -2260,6 +2422,14 @@ async function renderAssinaturas() {
       <div class="kv"><span>Vencimento</span><b>${fmtDate(s.planPaidUntil || s.expiresAt)}</b></div>
     </div>`).join('')}`;
 }
+window.ownerStudentAction = function(id, action) {
+  confirmModal(action === 'release' ? 'Liberar pedido do aluno' : 'Recusar pedido do aluno',
+    action === 'release' ? 'Confirme que o Pix foi recebido antes de liberar o plano ou o crédito de ficha.' : 'O aluno verá que o pedido foi recusado.',
+    action === 'release' ? 'Liberar' : 'Recusar', async () => {
+      try { await apiPost(`/owner/student-requests/${id}/${action}`); toast(action === 'release' ? 'Pedido liberado!' : 'Pedido recusado.'); route(); }
+      catch(e) { handleApiError(e); }
+    });
+};
 window.ownerSubAction = function(id, action) {
   confirmModal(action === 'release' ? 'Liberar assinatura' : 'Recusar assinatura',
     action === 'release' ? 'Confirme que o Pix foi recebido antes de liberar o plano.' : 'O personal será avisado de que o pedido foi recusado.',
@@ -2508,11 +2678,34 @@ window.askAssistant = async function(q) {
     const res = await apiPost('/assistant/ask', { question: text });
     assistantMsgs.push({ from: 'assistant', text: res.answer, exercise: res.exercise || null, variants: res.variants || [], suggestChat: !!res.suggestChat });
   } catch(e) {
-    assistantMsgs.push({ from: 'assistant', text: 'Não consegui responder agora. Tente de novo ou chama seu personal no chat.' });
+    if (e.code === 'PLAN_REQUIRED' || e.code === 'STUDENT_PLAN_REQUIRED') {
+      assistantMsgs.push({ from: 'assistant', text: e.message });
+      showPlanModal(e.message, e.code);
+    } else {
+      assistantMsgs.push({ from: 'assistant', text: 'Não consegui responder agora. Tente de novo ou chama seu personal no chat.' });
+    }
   } finally { assistantBusy = false; }
   renderAssistantMsgs();
 };
 async function renderAssistente() {
+  // Assistente TT é recurso pago: personal Grátis e aluno sem plano veem o convite.
+  try {
+    if (isTrainer()) {
+      const sub = await apiGet('/subscription').catch(() => null);
+      if (sub && sub.features && sub.features.assistant === false) {
+        view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>Dúvidas rápidas sobre exercícios e treino.</p></div></div>
+        ${upsellCard('Assistente TT é dos planos pagos', 'No Essencial (R$ 39/mês) você libera o Assistente TT, a IA que monta treino e dieta e o catálogo completo com 504 vídeos.')}`;
+        return;
+      }
+    } else {
+      const sub = await apiGet('/student/subscription').catch(() => null);
+      if (sub && sub.planStatus !== 'paid') {
+        view().innerHTML = `<div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>Tire dúvidas sobre exercícios, treino e o app.</p></div></div>
+        ${upsellCard('Assistente TT é do Plano do Aluno', 'Por R$ 29,90/mês você tem o Assistente TT, 1 ficha nova por mês com o seu personal, dieta e o catálogo completo com 504 vídeos. Uma ficha avulsa custa cerca de R$ 100 no mercado.')}`;
+        return;
+      }
+    }
+  } catch(_) {}
   const chips = isTrainer() ? ASSISTANT_CHIPS_TRAINER : ASSISTANT_CHIPS_STUDENT;
   view().innerHTML = `
   <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-violet">${icon('bot')}</span>Assistente TT</h1><p>${isTrainer() ? 'Dúvidas rápidas sobre exercícios e treino.' : 'Tire dúvidas sobre exercícios, treino e o app.'}</p></div></div>
