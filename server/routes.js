@@ -24,6 +24,7 @@ const {
   getStudentEntitlement,
   fichaAvulsaSplit,
 } = require('./plans');
+const { cpfDigits, isValidCpf, maskCpf } = require('./cpf');
 const assistant = require('./assistant');
 const aiWorkout = require('./ai_workout');
 const aiDiet = require('./ai_diet');
@@ -66,15 +67,22 @@ function trainerPublic(t) {
     isOwner: toBool(t.is_owner),
     plan: t.plan,
     gymManagerId: t.gym_manager_id || null,
+    hasCpf: Boolean(t.cpf),
+    needsCpf: !t.cpf,
+    cpfMasked: t.cpf ? maskCpf(t.cpf) : null,
     trialUntil: t.trial_until,
     planPaidUntil: t.plan_paid_until || null,
     createdAt: t.created_at,
   };
 }
 
-function studentPublic(s) {
+function studentPublic(s, self = false) {
   const ent = getStudentEntitlement(s);
   return {
+    hasCpf: Boolean(s.cpf),
+    needsCpf: !s.cpf,
+    // CPF inteiro nunca sai da API; mascarado só para o próprio aluno.
+    cpfMasked: self && s.cpf ? maskCpf(s.cpf) : null,
     id: s.id,
     trainerId: s.trainer_id,
     name: s.name,
@@ -151,6 +159,35 @@ async function checkStudentLimit(res, trainer) {
     return null;
   }
   return entitlement;
+}
+
+// ------------------------------------------------------- CPF (conta única)
+// Uma conta por CPF, valendo para personal e aluno: o mesmo CPF não cria
+// segunda conta em nenhum dos cadastros. Guardamos só os dígitos.
+const CPF_IN_USE_MSG =
+  'Já existe uma conta com este CPF no TT Training. Use a conta existente ou fale com o suporte.';
+const CPF_INVALID_MSG = 'CPF inválido. Confira os números e tente de novo.';
+
+// Retorna os dígitos se o CPF for válido e livre; senão responde o erro
+// (400 inválido / 409 já em uso) e retorna null. exclude permite ao
+// próprio usuário completar o CPF sem colidir consigo mesmo.
+async function checkCpf(res, rawCpf, exclude = null) {
+  if (!isValidCpf(rawCpf)) {
+    bad(res, 400, 'CPF_INVALID', CPF_INVALID_MSG);
+    return null;
+  }
+  const cpf = cpfDigits(rawCpf);
+  const t = await get('SELECT id FROM trainers WHERE cpf = $1', [cpf]);
+  if (t && !(exclude && exclude.type === 'trainer' && Number(t.id) === Number(exclude.id))) {
+    bad(res, 409, 'CPF_IN_USE', CPF_IN_USE_MSG);
+    return null;
+  }
+  const st = await get('SELECT id FROM students WHERE cpf = $1', [cpf]);
+  if (st && !(exclude && exclude.type === 'student' && Number(st.id) === Number(exclude.id))) {
+    bad(res, 409, 'CPF_IN_USE', CPF_IN_USE_MSG);
+    return null;
+  }
+  return cpf;
 }
 
 // ------------------------------------------------------- ficha do aluno
@@ -260,7 +297,7 @@ const FICHA_REQUIRED_MSG =
 router.post('/auth/register-trainer', async (req, res, next) => {
   try {
     const { name, email, password, gym } = req.body || {};
-    const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'password']);
+    const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'password', 'cpf']);
     if (erro) return bad(res, 400, 'VALIDATION', erro);
     if (String(password).length < 6) {
       return bad(res, 400, 'VALIDATION', 'A senha deve ter pelo menos 6 caracteres.');
@@ -269,14 +306,16 @@ router.post('/auth/register-trainer', async (req, res, next) => {
     if (existente) {
       return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um personal com este e-mail.');
     }
+    const cpf = await checkCpf(res, req.body.cpf);
+    if (!cpf) return; // 400/409 já respondido
     const total = await get('SELECT COUNT(*) AS n FROM trainers');
     const isOwner = Number(total.n) === 0; // o primeiro personal vira o dono (Flavio)
     const createdAt = nowIso();
     const trialUntil = addDaysIso(21);
     const inserted = await run(
-      `INSERT INTO trainers (name, email, password_hash, gym, is_owner, plan, trial_until, plan_paid_until, created_at)
-       VALUES ($1,$2,$3,$4,$5,'free',$6,NULL,$7) RETURNING id`,
-      [name, email, hashPassword(password), gym || null, isOwner, trialUntil, createdAt]
+      `INSERT INTO trainers (name, email, password_hash, gym, is_owner, cpf, plan, trial_until, plan_paid_until, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,'none',$7,NULL,$8) RETURNING id`,
+      [name, email, hashPassword(password), gym || null, isOwner, cpf, trialUntil, createdAt]
     );
     const trainer = await get('SELECT * FROM trainers WHERE id = $1', [inserted.lastID]);
     const token = await createSession('trainer', trainer.id);
@@ -303,7 +342,7 @@ router.post('/auth/login', async (req, res, next) => {
       const token = await createSession('student', student.id);
       return res.json({
         token,
-        user: studentPublic(student),
+        user: studentPublic(student, true),
         mustChangePassword: toBool(student.must_change_password),
       });
     }
@@ -327,10 +366,36 @@ router.get('/auth/me', requireAuth, async (req, res, next) => {
     const entitlement = getStudentEntitlement(student);
     const ficha = await studentFichaStatus(student);
     return res.json({
-      user: studentPublic(student),
+      user: studentPublic(student, true),
       trainer: trainer ? { id: trainer.id, name: trainer.name, gym: trainer.gym || null } : null,
       entitlement,
       ficha,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/auth/complete-cpf — contas antigas (sem CPF) completam o CPF
+// ao entrar. Vale para personal (inclusive o dono) e aluno.
+router.post('/auth/complete-cpf', requireAuth, async (req, res, next) => {
+  try {
+    const { cpf: rawCpf } = req.body || {};
+    const erro = camposObrigatorios(req.body || {}, ['cpf']);
+    if (erro) return bad(res, 400, 'VALIDATION', erro);
+    const user = req.auth.user;
+    if (user.cpf) {
+      return bad(res, 409, 'CPF_ALREADY_SET', 'Esta conta já tem CPF cadastrado.');
+    }
+    const cpf = await checkCpf(res, rawCpf, { type: req.auth.userType, id: user.id });
+    if (!cpf) return; // 400/409 já respondido
+    const table = req.auth.userType === 'trainer' ? 'trainers' : 'students';
+    await run(`UPDATE ${table} SET cpf = $1 WHERE id = $2`, [cpf, user.id]);
+    const updated = await get(`SELECT * FROM ${table} WHERE id = $1`, [user.id]);
+    return res.json({
+      ok: true,
+      message: 'CPF cadastrado. Obrigado!',
+      user: req.auth.userType === 'trainer' ? trainerPublic(updated) : studentPublic(updated, true),
     });
   } catch (err) {
     return next(err);
@@ -427,7 +492,7 @@ router.get('/trainer/overview', requireAuth, requireTrainer, async (req, res, ne
 router.post('/students', requireAuth, requireTrainer, async (req, res, next) => {
   try {
     const { name, email, tempPassword } = req.body || {};
-    const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'tempPassword']);
+    const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'tempPassword', 'cpf']);
     if (erro) return bad(res, 400, 'VALIDATION', erro);
     const trainer = req.auth.user;
     if (!(await checkStudentLimit(res, trainer))) return; // 403 já respondido
@@ -435,10 +500,12 @@ router.post('/students', requireAuth, requireTrainer, async (req, res, next) => 
     if (existente) {
       return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um aluno com este e-mail.');
     }
+    const cpf = await checkCpf(res, req.body.cpf);
+    if (!cpf) return; // 400/409 já respondido
     const inserted = await run(
-      `INSERT INTO students (trainer_id, name, email, password_hash, must_change_password, active, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-      [trainer.id, name, email, hashPassword(tempPassword), true, true, nowIso()]
+      `INSERT INTO students (trainer_id, name, email, password_hash, cpf, must_change_password, active, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [trainer.id, name, email, hashPassword(tempPassword), cpf, true, true, nowIso()]
     );
     const student = await get('SELECT * FROM students WHERE id = $1', [inserted.lastID]);
     // Sem ficha grátis: para receber a primeira ficha, o aluno assina o
@@ -564,7 +631,7 @@ router.get('/exercises', requireAuth, async (req, res, next) => {
     const trainerId =
       req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
     // Vídeo não é ficha: catálogo completo (504) liberado para todos,
-    // personal Grátis e aluno sem plano inclusive.
+    // personal em teste/assinando e aluno sem plano inclusive.
     let sql = 'SELECT * FROM exercises WHERE (created_by_trainer_id IS NULL OR created_by_trainer_id = $1)';
     const params = [trainerId];
     let n = 1;
@@ -1920,6 +1987,9 @@ router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) 
       trialUntil: trainer.trial_until,
       planPaidUntil: trainer.plan_paid_until || null,
       trialDaysLeft: entitlement.trialDaysLeft,
+      blocked: entitlement.blocked,
+      needsCpf: !trainer.cpf,
+      cpfMasked: trainer.cpf ? maskCpf(trainer.cpf) : null,
       studentLimit: entitlement.studentLimit,
       activeStudents: active,
       features: entitlement.features,
@@ -1936,7 +2006,7 @@ router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) 
 router.post('/subscription/request', requireAuth, requireTrainer, async (req, res, next) => {
   try {
     const { plan } = req.body || {};
-    if (!plan || !PLANS[plan] || plan === 'free') {
+    if (!plan || !PLANS[plan]) {
       return bad(res, 400, 'VALIDATION', 'Plano inválido. Use "essencial", "pro" ou "academia".');
     }
     const existing = await get(
@@ -2052,6 +2122,9 @@ router.post('/student/subscription/request', requireAuth, async (req, res, next)
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno pede a própria assinatura.');
     }
+    if (!req.auth.user.cpf) {
+      return bad(res, 403, 'CPF_REQUIRED', 'Complete seu CPF para assinar ou comprar ficha. Usamos o CPF só para identificar sua conta (uma conta por CPF).');
+    }
     const kind = (req.body || {}).kind;
     if (kind !== 'plano' && kind !== 'ficha_avulsa') {
       return bad(res, 400, 'VALIDATION', 'Tipo inválido. Use "plano" ou "ficha_avulsa".');
@@ -2073,6 +2146,9 @@ router.post('/trainer/students/:id/ficha-avulsa', requireAuth, requireTrainer, a
   try {
     const student = await studentOfTrainer(req.params.id, req.auth.userId);
     if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    if (!student.cpf) {
+      return bad(res, 403, 'CPF_REQUIRED', 'Este aluno ainda não completou o CPF. Peça para ele entrar no app e completar o CPF antes de vender a ficha.');
+    }
     const { request, conflict } = await createStudentRequest(student, 'ficha_avulsa');
     if (conflict) {
       return bad(res, 409, 'PENDING_EXISTS', 'Este aluno já tem uma ficha avulsa aguardando liberação.');
@@ -2134,7 +2210,7 @@ router.get('/trainer/ficha-sales', requireAuth, requireTrainer, async (req, res,
 
 function gymCanManage(trainer, activeStudents) {
   const ent = getEntitlement(trainer, activeStudents || 0);
-  return ent.status === 'trial' || (ent.status === 'paid' && ent.plan === 'academia');
+  return ent.status === 'owner' || ent.status === 'trial' || (ent.status === 'paid' && ent.plan === 'academia');
 }
 
 async function gymMemberStats(trainerId) {
