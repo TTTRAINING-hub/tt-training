@@ -7,6 +7,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { get, run } = require('./db');
+const { getEntitlement } = require('./plans');
 
 const SESSION_DAYS = 30;
 
@@ -42,6 +43,44 @@ function toBool(v) {
   return v === true || v === 1 || v === '1' || v === 't';
 }
 
+
+// Rotas que um personal bloqueado (teste vencido, sem plano) ou sem CPF
+// ainda pode acessar: ver a própria conta, completar o CPF, ver os planos
+// e pedir liberação. O dono nunca é bloqueado por assinatura e o Painel
+// do dono (/owner/*) nunca é bloqueado por falta de CPF.
+const TRAINER_ALLOWLIST = [
+  '/auth/me',
+  '/auth/change-password',
+  '/auth/complete-cpf',
+  '/subscription',
+  '/subscription/request',
+];
+function requestPath(req) {
+  return (req.originalUrl || req.url || '').split('?')[0].replace(/^\/api/, '');
+}
+function trainerGate(req, res, user) {
+  const path = requestPath(req);
+  const allowed =
+    TRAINER_ALLOWLIST.includes(path) || path.startsWith('/owner/');
+  if (allowed) return null;
+  const ent = getEntitlement(user, 0);
+  if (ent.blocked) {
+    return res.status(403).json({
+      error: 'SUBSCRIPTION_REQUIRED',
+      message:
+        'Seu teste grátis de 21 dias terminou. Escolha um plano e solicite a liberação para continuar usando a gestão. Seus dados e os dos seus alunos estão guardados.',
+    });
+  }
+  if (!user.cpf) {
+    return res.status(403).json({
+      error: 'CPF_REQUIRED',
+      message:
+        'Complete seu CPF para continuar. Usamos o CPF só para identificar sua conta (uma conta por CPF).',
+    });
+  }
+  return null;
+}
+
 // Middleware: exige um token válido. Preenche req.auth = { userType, userId, user }.
 async function requireAuth(req, res, next) {
   try {
@@ -64,6 +103,13 @@ async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Usuário não encontrado.' });
     }
     req.auth = { userType: session.user_type, userId: session.user_id, user, token };
+    // Trava no servidor: personal sem plano ativo (ou sem CPF) não usa a
+    // gestão. Aluno nunca é bloqueado aqui: ele continua executando o
+    // treino que já tem, mesmo se o personal estiver bloqueado.
+    if (session.user_type === 'trainer') {
+      const denied = trainerGate(req, res, user);
+      if (denied) return denied;
+    }
     return next();
   } catch (err) {
     return next(err);
