@@ -4,10 +4,15 @@
 //  - trial: 21 dias a partir da criação da conta, alunos ilimitados, tudo liberado.
 //  - plano pago do personal (plan_paid_until no futuro): essencial até 25,
 //    pro até 60, academia ilimitado — tudo liberado.
-//  - free (trial vencido e sem plano pago): até 3 alunos ativos. Nenhum
-//    recurso é travado por plano: catálogo completo (504 vídeos), IA que
-//    monta treino/dieta (ferramenta do personal), Assistente TT, dieta,
-//    chat e check-in são livres para todos.
+//  - bloqueado (trial vencido e sem plano pago): NÃO existe plano grátis
+//    fixo (decisão do Flavio, 2026-12-14 — impedia o personal de criar
+//    várias contas com e-mails diferentes e nunca pagar). A conta do
+//    personal fica bloqueada até assinar; ele só acessa a tela de planos
+//    para pedir liberação. Os alunos dele continuam entrando e executando
+//    o treino que já têm. Nenhum recurso é travado por plano para quem
+//    está em teste ou assinando: catálogo completo (504 vídeos), IA que
+//    monta treino/dieta, Assistente TT, dieta, chat e check-in livres.
+//  - dono (is_owner): nunca bloqueia.
 //  - plano do aluno (R$ 29,90/mês): pacote mensal de ficha — 1 ficha nova
 //    por ciclo de 30 dias. Vídeos, dieta e dicas do Assistente TT já são
 //    livres; o que se cobra é só a ficha. Sem pacote e sem ficha avulsa, o
@@ -16,22 +21,6 @@
 //    personal; divisão registrada de 70% personal / 30% TT Training.
 
 const PLANS = {
-  free: {
-    id: 'free',
-    name: 'Grátis',
-    priceCents: 0,
-    priceLabel: 'R$ 0',
-    studentLimit: 3,
-    description:
-      'Até 3 alunos ativos, com todos os recursos liberados: catálogo completo, IAs, Assistente TT, dieta, chat e check-in.',
-    features: [
-      'Até 3 alunos ativos',
-      'Catálogo completo: 504 exercícios em vídeo',
-      'IA que monta treino e IA que monta dieta',
-      'Assistente TT, dieta, chat e check-in',
-      'Montador de treinos e 5 modelos prontos',
-    ],
-  },
   essencial: {
     id: 'essencial',
     name: 'Essencial',
@@ -76,7 +65,7 @@ const PLANS = {
   },
 };
 
-const PLAN_LIST = [PLANS.free, PLANS.essencial, PLANS.pro, PLANS.academia];
+const PLAN_LIST = [PLANS.essencial, PLANS.pro, PLANS.academia];
 
 // Plano do aluno e ficha avulsa (monetização do aluno, aprovada em 2026-12-14).
 const STUDENT_PLAN = {
@@ -137,9 +126,26 @@ function getEntitlement(trainer, activeStudents = 0) {
   const now = new Date();
   const paidUntil = trainer.plan_paid_until ? new Date(trainer.plan_paid_until) : null;
   const trialUntil = trainer.trial_until ? new Date(trainer.trial_until) : null;
+  const isOwner = trainer.is_owner === true || trainer.is_owner === 1 || trainer.is_owner === '1' || trainer.is_owner === 't';
+
+  if (isOwner) {
+    return {
+      status: 'owner',
+      plan: 'owner',
+      planName: 'Dono',
+      studentLimit: null,
+      activeStudents,
+      canAddStudent: true,
+      blocked: false,
+      trialDaysLeft: 0,
+      planPaidUntil: trainer.plan_paid_until || null,
+      trialUntil: trainer.trial_until,
+      features: { ...FEATURES_FULL },
+    };
+  }
 
   if (paidUntil && paidUntil > now) {
-    const plan = PLANS[trainer.plan] || PLANS.free;
+    const plan = PLANS[trainer.plan] || PLANS.essencial;
     return {
       status: 'paid',
       plan: plan.id,
@@ -147,6 +153,7 @@ function getEntitlement(trainer, activeStudents = 0) {
       studentLimit: plan.studentLimit,
       activeStudents,
       canAddStudent: plan.studentLimit === null || activeStudents < plan.studentLimit,
+      blocked: false,
       trialDaysLeft: 0,
       planPaidUntil: trainer.plan_paid_until,
       trialUntil: trainer.trial_until,
@@ -166,6 +173,7 @@ function getEntitlement(trainer, activeStudents = 0) {
       studentLimit: null, // ilimitado no trial
       activeStudents,
       canAddStudent: true,
+      blocked: false,
       trialDaysLeft,
       planPaidUntil: trainer.plan_paid_until || null,
       trialUntil: trainer.trial_until,
@@ -173,14 +181,16 @@ function getEntitlement(trainer, activeStudents = 0) {
     };
   }
 
-  const plan = PLANS.free;
+  // Teste vencido e sem plano pago: conta bloqueada até assinar.
+  // Os dados ficam guardados; assinou, volta tudo.
   return {
-    status: 'free',
-    plan: 'free',
-    planName: plan.name,
-    studentLimit: plan.studentLimit,
+    status: 'blocked',
+    plan: null,
+    planName: 'Sem plano ativo',
+    studentLimit: 0,
     activeStudents,
-    canAddStudent: activeStudents < plan.studentLimit,
+    canAddStudent: false,
+    blocked: true,
     trialDaysLeft: 0,
     planPaidUntil: trainer.plan_paid_until || null,
     trialUntil: trainer.trial_until,
