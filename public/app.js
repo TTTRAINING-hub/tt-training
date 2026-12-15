@@ -2680,10 +2680,10 @@ function checkinCard(ck) {
 
 /* ---------------- ASSISTENTE TT ---------------- */
 // Respostas da base curada + catálogo, sem chamadas externas.
-const ASSISTANT_GREETING = 'Olá! Eu sou o Assistente TT. Posso tirar dúvidas sobre exercícios, treino, alimentação e o app. Toque numa sugestão abaixo ou escreva sua pergunta.';
+const ASSISTANT_GREETING = 'Olá! Eu sou o Assistente TT. Pode me contar sua situação — idade, peso, altura, objetivo, se está parado há tempo — que eu respondo pensando no seu caso. Também tiro dúvidas de exercícios, alimentação e do app.';
 const ASSISTANT_CHIPS_STUDENT = [
+  'Estou sedentário, por onde começo?',
   'Como executar o agachamento?',
-  'Dica para progredir carga',
   'O que comer antes do treino?',
   'Estou com dor muscular, e agora?',
   'Como funciona o check-in?',
@@ -2732,7 +2732,7 @@ window.askAssistant = async function(q) {
   const input = $('#assistant-input');
   if (input) input.value = '';
   try {
-    const res = await apiPost('/assistant/ask', { question: text });
+    const res = await apiPost('/assistant/ask', { question: text, history: assistantMsgs.slice(0, -1).slice(-12).map(m => ({ from: m.from, text: m.text })) });
     assistantMsgs.push({ from: 'assistant', text: res.answer, exercise: res.exercise || null, variants: res.variants || [], suggestChat: !!res.suggestChat });
   } catch(e) {
     assistantMsgs.push({ from: 'assistant', text: 'Não consegui responder agora. Tente de novo ou chama seu personal no chat.' });
