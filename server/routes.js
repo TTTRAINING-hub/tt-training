@@ -1396,11 +1396,15 @@ router.post('/assistant/ask', requireAuth, async (req, res, next) => {
   try {
     // Assistente TT livre para todos: ele só dá dicas de treino e dieta,
     // não monta ficha (ficha é o pacote mensal ou a avulsa).
-    const { question } = req.body || {};
+    const { question, history } = req.body || {};
     if (!question || !String(question).trim()) {
       return bad(res, 400, 'VALIDATION', 'Escreva sua pergunta.');
     }
-    const result = await assistant.answer(String(question), query);
+    const hist = Array.isArray(history)
+      ? history.slice(-12).filter((h) => h && (h.from === 'user' || h.from === 'assistant') && h.text)
+          .map((h) => ({ from: h.from, text: String(h.text).slice(0, 500) }))
+      : [];
+    const result = await assistant.answer(String(question), query, hist);
     return res.json(result);
   } catch (err) {
     return next(err);
