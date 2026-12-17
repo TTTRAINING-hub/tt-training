@@ -453,7 +453,7 @@ function renderLogin() {
       </div>
       <p class="small muted" style="margin-top:14px">Aluno: use o e-mail e a senha temporária enviados pelo seu personal. Na primeira entrada, você precisará trocar a senha.</p>
     </div>
-    <div class="btn-row"><button id="install-app-btn" class="btn btn-outline btn-block" type="button" onclick="installApp()">${icon('download')} Baixar o app na tela inicial</button></div>
+    <div class="btn-row"><button id="install-app-btn" class="btn btn-outline btn-block" type="button" onclick="installApp()">${icon('download')} Baixar o app</button></div>
     <p class="small muted" style="text-align:center;margin-top:8px">Instala direto do navegador, sem loja. Abre em tela cheia, como aplicativo.</p>
   </div>`;
   $('#register-block').style.display = authRole === 'trainer' ? '' : 'none';
@@ -629,7 +629,7 @@ async function renderResumo() {
     <a class="btn btn-ghost" href="#/montador">Montar treino</a>
     <a class="btn btn-ghost" href="#/assinatura">Assinatura</a>
   </div>
-  <div class="btn-row"><button class="btn btn-outline btn-block" type="button" onclick="installApp()">${icon('download')} Baixar o app na tela inicial</button></div>`;
+  <div class="btn-row"><button class="btn btn-outline btn-block" type="button" onclick="installApp()">${icon('download')} Baixar o app</button></div>`;
 }
 
 /* ---------------- ALUNOS ---------------- */
