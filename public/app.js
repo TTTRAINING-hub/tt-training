@@ -628,7 +628,8 @@ async function renderResumo() {
     <a class="btn" href="#/alunos">Ver alunos</a>
     <a class="btn btn-ghost" href="#/montador">Montar treino</a>
     <a class="btn btn-ghost" href="#/assinatura">Assinatura</a>
-  </div>`;
+  </div>
+  <div class="btn-row"><button class="btn btn-outline btn-block" type="button" onclick="installApp()">${icon('download')} Baixar o app na tela inicial</button></div>`;
 }
 
 /* ---------------- ALUNOS ---------------- */
