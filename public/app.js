@@ -212,7 +212,7 @@ async function api(path, opts = {}) {
   });
   let data = null;
   try { data = await res.json(); } catch(e) {}
-  if (res.status === 401) { logout(true); throw new Error('Sessão expirada. Faça login novamente.'); }
+  if (res.status === 401 && !path.startsWith('/auth/login')) { logout(true); throw new Error('Sessão expirada. Faça login novamente.'); }
   if (!res.ok) {
     const err = new Error((data && (data.message || data.error)) || `Erro ${res.status}`);
     err.status = res.status; err.code = data && (data.error || data.code); err.data = data;
