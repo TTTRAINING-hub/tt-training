@@ -26,6 +26,7 @@ const {
 } = require('./plans');
 const { cpfDigits, isValidCpf, maskCpf } = require('./cpf');
 const assistant = require('./assistant');
+const assistantLlm = require('./assistant_llm');
 const aiWorkout = require('./ai_workout');
 const aiDiet = require('./ai_diet');
 const diet = require('./diet');
@@ -1389,9 +1390,29 @@ router.get('/checkins', requireAuth, async (req, res, next) => {
 });
 
 // ---------------------------------------------------------------- assistente TT
-// POST /api/assistant/ask {question} — respostas da base de conhecimento curada
-// + catálogo de exercícios. Sem chamadas externas, sem custo. Vale para
-// personal e aluno.
+// GET /api/assistant/history — conversa salva do usuário (memória do
+// Assistente TT entre sessões), últimas 40 mensagens em ordem.
+router.get('/assistant/history', requireAuth, async (req, res, next) => {
+  try {
+    const rows = await query(
+      `SELECT role, body FROM assistant_messages
+        WHERE user_type = $1 AND user_id = $2 ORDER BY id DESC LIMIT 40`,
+      [req.auth.userType, req.auth.userId]
+    );
+    return res.json({
+      messages: rows.reverse().map((r) => ({ from: r.role, text: r.body })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/assistant/ask {question, history?} — com GEMINI_API_KEY no
+// ambiente, responde um LLM de verdade (contexto, memória, ironia fora
+// do fitness); sem chave ou em falha da API, cai no motor curado.
+// Pedido de ficha oficial e sinais de alerta de saúde sempre passam pelo
+// motor curado, que encaminha ao personal / à avaliação médica.
+// Vale para personal e aluno; a conversa é persistida por usuário.
 router.post('/assistant/ask', requireAuth, async (req, res, next) => {
   try {
     // Assistente TT livre para todos: ele só dá dicas de treino e dieta,
@@ -1400,11 +1421,57 @@ router.post('/assistant/ask', requireAuth, async (req, res, next) => {
     if (!question || !String(question).trim()) {
       return bad(res, 400, 'VALIDATION', 'Escreva sua pergunta.');
     }
-    const hist = Array.isArray(history)
-      ? history.slice(-12).filter((h) => h && (h.from === 'user' || h.from === 'assistant') && h.text)
-          .map((h) => ({ from: h.from, text: String(h.text).slice(0, 500) }))
-      : [];
-    const result = await assistant.answer(String(question), query, hist);
+    const q = String(question).trim().slice(0, 1500);
+
+    // Memória: histórico persistido do usuário; o history do cliente só
+    // entra como semente se ainda não houver nada salvo (migração).
+    let hist = [];
+    try {
+      const rows = await query(
+        `SELECT role, body FROM assistant_messages
+          WHERE user_type = $1 AND user_id = $2 ORDER BY id DESC LIMIT 20`,
+        [req.auth.userType, req.auth.userId]
+      );
+      hist = rows.reverse().map((r) => ({ from: r.role, text: r.body }));
+    } catch { hist = []; }
+    if (!hist.length && Array.isArray(history)) {
+      hist = history.slice(-12)
+        .filter((h) => h && (h.from === 'user' || h.from === 'assistant') && h.text)
+        .map((h) => ({ from: h.from, text: String(h.text).slice(0, 500) }));
+    }
+
+    const nq = q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const pedeFicha = /\bficha\b/.test(nq)
+      && /\b(monta|montar|cria|criar|faz|fazer|quero|preciso|gera|gerar|me da|passa)\b/.test(nq);
+    const alertaSaude = /\b(dor no peito|aperto no peito|falta de ar|desmai|palpitacao|tontura forte|dor aguda)\b/.test(nq);
+
+    let result = null;
+    if (!pedeFicha && !alertaSaude && assistantLlm.isConfigured()) {
+      const text = await assistantLlm.askLlm(q, hist);
+      if (text) result = { answer: text, kind: 'llm' };
+    }
+    if (!result) result = await assistant.answer(q, query, hist);
+
+    // Persiste o turno (best-effort: falha aqui não quebra a resposta) e
+    // poda para as últimas 100 mensagens do usuário.
+    try {
+      const at = nowIso();
+      await run(
+        'INSERT INTO assistant_messages (user_type, user_id, role, body, created_at) VALUES ($1,$2,$3,$4,$5)',
+        [req.auth.userType, req.auth.userId, 'user', q, at]
+      );
+      await run(
+        'INSERT INTO assistant_messages (user_type, user_id, role, body, created_at) VALUES ($1,$2,$3,$4,$5)',
+        [req.auth.userType, req.auth.userId, 'assistant', String(result.answer || '').slice(0, 4000), at]
+      );
+      await run(
+        `DELETE FROM assistant_messages WHERE user_type = $1 AND user_id = $2 AND id NOT IN (
+           SELECT id FROM assistant_messages WHERE user_type = $1 AND user_id = $2
+           ORDER BY id DESC LIMIT 100)`,
+        [req.auth.userType, req.auth.userId]
+      );
+    } catch { /* memória é best-effort */ }
+
     return res.json(result);
   } catch (err) {
     return next(err);
