@@ -2751,7 +2751,16 @@ async function renderAssistente() {
     <input id="assistant-input" type="text" maxlength="500" placeholder="Pergunte alguma coisa…" autocomplete="off">
     <button class="btn" id="assistant-send">Enviar</button>
   </div>`;
-  if (assistantMsgs.length === 0) assistantMsgs.push({ from: 'assistant', text: ASSISTANT_GREETING });
+  if (assistantMsgs.length === 0) {
+    // Memória: restaura a conversa salva no servidor; sem histórico, saudação.
+    try {
+      const h = await apiGet('/assistant/history');
+      if (h && Array.isArray(h.messages) && h.messages.length) {
+        assistantMsgs = h.messages.map(m => ({ from: m.from, text: m.text }));
+      }
+    } catch(_) {}
+    if (assistantMsgs.length === 0) assistantMsgs.push({ from: 'assistant', text: ASSISTANT_GREETING });
+  }
   renderAssistantMsgs();
   const send = () => { const inp = $('#assistant-input'); if (inp) askAssistant(inp.value); };
   $('#assistant-send').addEventListener('click', send);
