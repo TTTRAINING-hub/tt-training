@@ -269,6 +269,20 @@ CREATE TABLE IF NOT EXISTS ficha_sales (
 );
 CREATE INDEX IF NOT EXISTS idx_ficha_sales_trainer
   ON ficha_sales (trainer_id, status);
+
+-- Memória do Assistente TT: conversa persistida por usuário (personal ou
+-- aluno), para ele lembrar do contexto entre sessões. role: 'user' |
+-- 'assistant'. Só texto da conversa, sem dado identificável além do dono.
+CREATE TABLE IF NOT EXISTS assistant_messages (
+  id ${ID()},
+  user_type TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at ${TS()} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_messages_user
+  ON assistant_messages (user_type, user_id, id);
 `;
 
 function loadJson(file) {
