@@ -97,6 +97,22 @@ const fmtDate = d => d ? new Date(d).toLocaleDateString('pt-BR') : '—';
 const fmtDateTime = d => d ? new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
 const initials = n => (n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
 const isTrainer = () => state.user && state.user.role !== 'student';
+/* maxLoadByExercise vem da API como lista [{name, maxLoadKg}] — aceita
+   também o formato objeto antigo, para nunca mostrar "[object Object]". */
+function evoRecords(evo) {
+  const raw = evo && evo.maxLoadByExercise;
+  if (Array.isArray(raw)) return raw.map(r => ({ name: r.name, maxLoadKg: r.maxLoadKg }));
+  if (raw && typeof raw === 'object') return Object.entries(raw).map(([name, v]) => ({ name, maxLoadKg: (v && v.maxLoadKg != null) ? v.maxLoadKg : v }));
+  return [];
+}
+function starsHtml(rating) {
+  if (!rating) return '';
+  return `<span class="fb-stars" aria-label="Nota ${rating} de 5">${[1,2,3,4,5].map(n => `<span class="${n <= rating ? 'on' : ''}">${icon('star')}</span>`).join('')}</span>`;
+}
+function feedbackCardHtml(f) {
+  return `<div class="kv" style="align-items:flex-start"><span>${fmtDate(f.createdAt)}${f.workoutName ? ' · ' + esc(f.workoutName) : ''}${f.comment ? `<br><span class="small">“${esc(f.comment)}”</span>` : ''}</span>
+    <b style="flex-direction:column;align-items:flex-end;gap:2px">${starsHtml(f.rating)}${f.effort ? `<span class="small muted">esforço ${f.effort}/10</span>` : ''}</b></div>`;
+}
 const ytId = url => {
   if (!url) return null;
   const m = String(url).match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
@@ -147,7 +163,7 @@ async function flushPendingSessions() {
   const remaining = [];
   let sent = 0;
   for (const p of q) {
-    try { await apiPost('/sessions', { workoutId: p.workoutId, logs: p.logs }); sent++; }
+    try { await apiPost('/sessions', { workoutId: p.workoutId, logs: p.logs, feedback: p.feedback || null }); sent++; }
     catch(_) { remaining.push(p); }
   }
   lsSet(PENDING_KEY, remaining);
@@ -307,6 +323,7 @@ const NAV_TRAINER = [
   { hash:'#/ia', icon:'zap', label:'IA' },
   { hash:'#/modelos', icon:'sparkles', label:'Modelos' },
   { hash:'#/dieta', icon:'utensils', label:'Dieta' },
+  { hash:'#/anamnese', icon:'clipboardCheck', label:'Anamnese' },
   { hash:'#/financeiro', icon:'wallet', label:'Financeiro' },
   { hash:'#/academia', icon:'building', label:'Academia' },
   { hash:'#/assinatura', icon:'star', label:'Assinatura' },
@@ -318,6 +335,7 @@ const NAV_STUDENT = [
   { hash:'#/dieta', icon:'utensils', label:'Dieta' },
   { hash:'#/biblioteca', icon:'dumbbell', label:'Exercícios' },
   { hash:'#/evolucao', icon:'chart', label:'Evolução' },
+  { hash:'#/anamnese', icon:'clipboard', label:'Anamnese' },
   { hash:'#/avaliacoes', icon:'clipboardCheck', label:'Avaliações' },
   { hash:'#/assinatura', icon:'star', label:'Assinatura' },
 ];
@@ -402,6 +420,7 @@ async function route() {
     evolucao: renderEvolucao, avaliacoes: renderAvaliacoes, financeiro: renderFinanceiro,
     assinatura: renderAssinatura, assinaturas: renderAssinaturas, academia: renderAcademia,
     chat: renderChat, assistente: renderAssistente, ia: renderAI, dieta: renderDieta,
+    anamnese: renderAnamnese,
   };
   const fn = pages[page] || renderLogin;
   try { await fn(parts[1]); } catch(e) { handleApiError(e); }
@@ -704,7 +723,7 @@ async function renderAluno(id) {
   if (!isTrainer()) { location.hash = '#/home'; return; }
   if (!id) { location.hash = '#/alunos'; return; }
   view().innerHTML = `<h1>Aluno</h1><p class="muted">Carregando…</p>`;
-  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null, dietAdh = null;
+  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null, dietAdh = null, feedbacks = [], anamResp = [];
   try {
     s = await apiGet('/students/' + id);
     [workouts, assessments] = await Promise.all([
@@ -714,9 +733,11 @@ async function renderAluno(id) {
     try { evo = await apiGet('/evolution/' + id); } catch(_) {}
     try { ckData = await apiGet('/checkins?studentId=' + id); } catch(_) {}
     try { dietAdh = await apiGet('/diet/adherence?studentId=' + id + '&days=7'); } catch(_) {}
+    try { feedbacks = await apiGet('/feedback?studentId=' + id + '&limit=5'); } catch(_) {}
+    try { anamResp = await apiGet('/anamnesis/responses?studentId=' + id); } catch(_) {}
     try { const fin = await apiGet('/finance'); charges = (fin.charges||[]).filter(c => String(c.studentId) === String(id)); } catch(_) {}
   } catch(e) { handleApiError(e); return; }
-  const last = assessments[assessments.length-1];
+  const last = assessments[0]; // API devolve da mais nova para a mais antiga
   view().innerHTML = `
   <a href="#/alunos" class="back-link">${icon('chevronLeft')} Voltar para alunos</a>
   <div class="card" style="margin-top:12px">
@@ -750,8 +771,8 @@ async function renderAluno(id) {
       <div class="grow"><div class="t">${esc(w.name)}</div><div class="s">${(w.items||[]).length} exercício(s)${w.createdAt ? ' · ' + fmtDate(w.createdAt) : ''}</div></div>${chev()}</div>`).join('')}
   <h3 style="margin:16px 0 8px">Evolução</h3>
   <div class="card">
-    ${evo && evo.maxLoadByExercise && Object.keys(evo.maxLoadByExercise).length
-      ? Object.entries(evo.maxLoadByExercise).slice(0,6).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(String(v))} kg</b></div>`).join('')
+    ${evoRecords(evo).length
+      ? evoRecords(evo).slice(0,6).map(r => `<div class="kv"><span>${esc(r.name)}</span><b>${esc(String(r.maxLoadKg))} kg</b></div>`).join('')
       : '<p class="muted small">Sem registros de carga ainda.</p>'}
     ${last ? `<div class="kv"><span>Último peso</span><b>${esc(String(last.weightKg))} kg · ${fmtDate(last.createdAt)}</b></div>` : ''}
   </div>
@@ -761,6 +782,19 @@ async function renderAluno(id) {
       ? `<div class="kv"><span>Sequência atual</span><b>${icon('flame')} ${ckData.streak} dia(s) seguidos</b></div>
       ${(ckData.checkins||[]).slice(0,7).map(c => `<div class="kv"><span>${fmtDate(c.date)}${c.mood ? ' · ' + esc(c.mood) : ''}</span><b>${c.workoutDone ? icon('check') + ' Treinou' : '— sem treino'}${c.waterGlasses != null ? ' · ' + icon('droplet') + ' ' + c.waterGlasses + ' copos' : ''}${c.sleepHours != null ? ' · ' + icon('moon') + ' ' + c.sleepHours + 'h' : ''}</b></div>`).join('') || '<p class="muted small">Sem check-ins ainda.</p>'}`
       : '<p class="muted small">Sem check-ins ainda.</p>'}
+  </div>
+  <h3 style="margin:16px 0 8px">Feedback dos treinos</h3>
+  <div class="card">
+    ${feedbacks.length ? feedbacks.map(feedbackCardHtml).join('')
+      : '<p class="muted small">Nenhum feedback ainda. Ao finalizar o treino, o aluno avalia nota, esforço e pode comentar.</p>'}
+  </div>
+  <h3 style="margin:16px 0 8px">Anamnese</h3>
+  <div class="card">
+    ${anamResp.length ? anamResp.slice(0,3).map(r => r.status === 'answered'
+        ? r.questions.map((q, i) => `<div class="kv" style="align-items:flex-start"><span>${esc(q.label)}</span><b style="max-width:55%">${esc((r.answers || [])[i] || '—')}</b></div>`).join('')
+        : `<div class="kv"><span>${esc(r.templateName)}</span><b>Aguardando resposta</b></div>`).join('<hr style="border:none;border-top:1px solid var(--border);margin:8px 0">')
+      : '<p class="muted small">Nenhuma anamnese enviada para este aluno.</p>'}
+    <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/anamnese">${icon('clipboardCheck')} Modelos e envio</a></div>
   </div>
   <h3 style="margin:16px 0 8px">Cobranças</h3>
   <div class="card">
@@ -1925,14 +1959,17 @@ async function renderHomeAluno() {
   try { ck = await apiGet('/checkins?studentId=' + sid); } catch(_) {}
   let stuSub = null;
   try { stuSub = await apiGet('/student/subscription'); } catch(_) {}
+  let anamPending = [];
+  try { anamPending = (await apiGet('/anamnesis/responses')).filter(r => r.status === 'pending'); } catch(_) {}
   const today = workouts[0];
-  const records = evo && evo.maxLoadByExercise ? Object.entries(evo.maxLoadByExercise) : [];
+  const records = evoRecords(evo);
   const totalSets = today ? (today.items||[]).reduce((n, it) => n + (Number(it.sets)||0), 0) : 0;
   const pendingSync = pendingSessionsCount();
   const streak = ck ? ck.streak || 0 : 0;
   const checkinDone = !!(ck && ck.today);
   view().innerHTML = `
   ${state.user.needsCpf ? `<div class="card" style="border-color:#E50914"><h3>Complete seu CPF</h3><p class="small muted">Agora cada conta é identificada pelo CPF (uma conta por CPF). Complete para assinar o Plano do Aluno ou comprar ficha. ${CPF_NOTICE}</p><div class="btn-row"><button class="btn btn-sm" onclick="renderCompleteCpf()">Completar CPF</button></div></div>` : ''}
+  ${anamPending.length ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip">${icon('clipboardCheck')}</span>Anamnese para responder</h3><p class="small muted" style="margin-top:6px">Seu personal enviou: ${anamPending.map(r => esc(r.templateName)).join(', ')}. Leva menos de 2 minutos.</p><div class="btn-row"><a class="btn btn-sm" href="#/anamnese">Responder agora</a></div></div>` : ''}
   ${pendingSync > 0 ? `<div class="offline-note">${icon('clock')}<span>${pendingSync} treino(s) concluído(s) sem internet — será(ão) enviado(s) ao seu personal quando a conexão voltar.</span></div>` : ''}
   ${today ? `<div class="hero-workout">
       <div class="hero-eyebrow">Treino de hoje</div>
@@ -1954,7 +1991,7 @@ async function renderHomeAluno() {
     <div class="card stat stat-card"><div class="num">${sessions.length}</div><div class="lbl">Treinos concluídos</div></div>
     <div class="card stat stat-card"><div class="num">${records.length}</div><div class="lbl">Recordes de carga</div></div>
   </div>
-  ${records.length ? `<div class="card">${records.slice(0,5).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(String(v))} kg</b></div>`).join('')}
+  ${records.length ? `<div class="card">${records.slice(0,5).map(r => `<div class="kv"><span>${esc(r.name)}</span><b>${esc(String(r.maxLoadKg))} kg</b></div>`).join('')}
     <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/evolucao">Ver evolução completa</a></div></div>` : ''}`;
   const ckForm = $('#checkin-form');
   if (ckForm) ckForm.addEventListener('submit', async e => {
@@ -2112,13 +2149,53 @@ window.stopRest = function() {
   state.timer = null;
   clearPersistedTimer();
 };
-window.finishSession = async function() {
+/* Feedback pós-treino: nota 1-5, esforço 1-10 e comentário — vai junto da
+   sessão (inclusive na fila offline) e o personal vê na ficha do aluno. */
+let fbRating = 0, fbEffort = 0;
+window.setFbRating = function(n) {
+  fbRating = fbRating === n ? 0 : n;
+  document.querySelectorAll('[data-fb-rating]').forEach(b => b.classList.toggle('active', Number(b.dataset.fbRating) <= fbRating));
+};
+window.setFbEffort = function(n) {
+  fbEffort = fbEffort === n ? 0 : n;
+  document.querySelectorAll('[data-fb-effort]').forEach(b => b.classList.toggle('active', Number(b.dataset.fbEffort) === fbEffort));
+  const lbl = $('#fb-effort-label');
+  if (lbl) lbl.textContent = fbEffort ? fbEffort + ' de 10' : 'toque para marcar';
+};
+window.finishSession = function() {
   const logs = [];
   state.exec.items.forEach(it => it.sets.forEach((s, j) => {
     if (s.done) logs.push({ exerciseId: it.exerciseId, setNumber: j+1, reps: Number(s.reps)||0, loadKg: Number(s.loadKg)||0 });
   }));
   if (!logs.length) { toast('Marque ao menos uma série como concluída.', 'err'); return; }
-  const payload = { workoutId: state.exec.workoutId, logs };
+  fbRating = 0; fbEffort = 0;
+  openModal(`<h3 class="title-ico"><span class="ico-chip">${icon('checkCircle')}</span>Treino concluído!</h3>
+    <p class="muted small">Como foi? Seu personal vê esse feedback na sua ficha. Pode pular se quiser.</p>
+    <label style="margin-top:14px">Nota do treino</label>
+    <div class="mood-row">${[1,2,3,4,5].map(n => `<button type="button" class="mood-chip fb-star" data-fb-rating="${n}" onclick="setFbRating(${n})" aria-label="Nota ${n}">${icon('star')}</button>`).join('')}</div>
+    <label style="margin-top:14px">Esforço percebido · <span id="fb-effort-label">toque para marcar</span></label>
+    <div class="mood-row">${[1,2,3,4,5,6,7,8,9,10].map(n => `<button type="button" class="mood-chip fb-effort" data-fb-effort="${n}" onclick="setFbEffort(${n})">${n}</button>`).join('')}</div>
+    <label for="fb-comment" style="margin-top:14px">Comentário (opcional)</label>
+    <textarea id="fb-comment" rows="2" maxlength="1000" placeholder="Ex.: dor no ombro no supino, carga leve hoje…"></textarea>
+    <div class="btn-row">
+      <button class="btn btn-ghost" style="flex:1" onclick="submitFinish(null)">Pular</button>
+      <button class="btn" style="flex:1" onclick="submitFinish('feedback')">Enviar e finalizar</button>
+    </div>`);
+};
+window.submitFinish = async function(mode) {
+  const logs = [];
+  state.exec.items.forEach(it => it.sets.forEach((s, j) => {
+    if (s.done) logs.push({ exerciseId: it.exerciseId, setNumber: j+1, reps: Number(s.reps)||0, loadKg: Number(s.loadKg)||0 });
+  }));
+  let feedback = null;
+  if (mode === 'feedback') {
+    const comment = ($('#fb-comment') && $('#fb-comment').value.trim()) || null;
+    if (fbRating || fbEffort || comment) {
+      feedback = { rating: fbRating || null, effort: fbEffort || null, comment };
+    }
+  }
+  closeModal();
+  const payload = { workoutId: state.exec.workoutId, logs, feedback };
   try {
     await apiPost('/sessions', payload);
     stopRest();
@@ -2138,36 +2215,86 @@ window.finishSession = async function() {
   }
 };
 
-/* ---------------- EVOLUÇÃO ---------------- */
+/* ---------------- EVOLUÇÃO / PROGRESSO ----------------
+   Medidas e cargas em números + gráfico simples de barras (sem foto por
+   enquanto: o storage grátis não comporta). */
+function barChartHtml(points, unit) {
+  // points: [{date, value}] em ordem cronológica
+  const pts = points.slice(-12);
+  if (!pts.length) return '<p class="muted small">Sem registros ainda.</p>';
+  const max = Math.max(...pts.map(p => Number(p.value) || 0), 1);
+  const min = Math.min(...pts.map(p => Number(p.value) || 0));
+  // Escala com respiro: barra mínima visível mesmo com variação pequena.
+  const floor = Math.max(0, min - (max - min || max * 0.1) * 0.6);
+  const span = (max - floor) || 1;
+  return `<div class="bar-chart">${pts.map(p => `<div class="bar" style="height:${Math.max(8, Math.round((Number(p.value) - floor) / span * 100))}%"><span>${esc(String(p.value))}${unit}</span></div>`).join('')}</div>
+  <div class="bar-labels">${pts.map(p => `<span>${fmtDate(p.date).slice(0,5)}</span>`).join('')}</div>`;
+}
+function deltaHtml(first, last, unit, invert) {
+  if (first == null || last == null || first === last) return '';
+  const d = Math.round((last - first) * 10) / 10;
+  const good = invert ? d < 0 : d > 0;
+  return ` <span class="badge ${good ? 'badge-ok' : 'badge-warn'}">${d > 0 ? '+' : ''}${String(d).replace('.', ',')} ${unit}</span>`;
+}
 async function renderEvolucao() {
   const params = state.query || new URLSearchParams();
   const sid = params.get('studentId') || state.user.id;
-  const isSelf = String(sid) === String(state.user.id);
+  const isSelf = String(sid) === String(state.user.id) && !isTrainer();
   view().innerHTML = `<h1>Evolução</h1><p class="muted">Carregando…</p>`;
   let evo = null, studentName = '';
   try {
     evo = await apiGet('/evolution/' + sid);
-    if (!isSelf) { const s = await apiGet('/students/' + sid); studentName = s.name; }
+    if (isTrainer()) { const s = await apiGet('/students/' + sid); studentName = s.name; }
   } catch(e) { handleApiError(e); }
-  const records = evo && evo.maxLoadByExercise ? Object.entries(evo.maxLoadByExercise) : [];
+  const records = evoRecords(evo);
   const hist = (evo && evo.weightHistory) || [];
-  const maxW = Math.max(...hist.map(h => Number(h.weightKg)||0), 1);
+  const measures = (evo && evo.measuresHistory) || [];
+  const loadHist = (evo && evo.loadHistory) || [];
+  const fb = (evo && evo.feedback) || { recent: [] };
+  const MEASURE_FIELDS = [
+    ['weightKg', 'Peso', 'kg', false], ['bodyFat', '% de gordura', '%', true],
+    ['waistCm', 'Cintura', 'cm', true], ['chestCm', 'Peito', 'cm', false],
+    ['armCm', 'Braço', 'cm', false], ['thighCm', 'Coxa', 'cm', false], ['hipCm', 'Quadril', 'cm', true],
+  ];
+  const measureRows = MEASURE_FIELDS.map(([key, label, unit, invert]) => {
+    const vals = measures.filter(m => m[key] != null);
+    if (!vals.length) return '';
+    const first = vals[0][key], last = vals[vals.length - 1][key];
+    return `<div class="kv"><span>${label}</span><b>${String(last).replace('.', ',')} ${unit}${vals.length > 1 ? deltaHtml(first, last, unit, invert) : ''}</b></div>`;
+  }).join('');
   view().innerHTML = `
-  ${!isSelf ? `<a href="#/aluno/${sid}" class="back-link">${icon('chevronLeft')} Voltar para a ficha</a>` : ''}
+  ${isTrainer() ? `<a href="#/aluno/${sid}" class="back-link">${icon('chevronLeft')} Voltar para a ficha</a>` : ''}
   <h1 style="margin-top:12px">Evolução${studentName ? ' — ' + esc(studentName) : ''}</h1>
+  <div class="grid grid-2">
+    <div class="card stat stat-card"><div class="num">${evo ? evo.sessions : 0}</div><div class="lbl">Treinos concluídos</div></div>
+    <div class="card stat stat-card"><div class="num">${fb.avgRating != null ? String(fb.avgRating).replace('.', ',') : '—'}</div><div class="lbl">Nota média dos treinos${fb.avgEffort != null ? ' · esforço ' + String(fb.avgEffort).replace('.', ',') + '/10' : ''}</div></div>
+  </div>
+  <h3 style="margin:16px 0 8px">Peso</h3>
+  <div class="card">
+    ${hist.length === 0 ? '<p class="muted small">Sem avaliações com peso registradas.</p>'
+      : barChartHtml(hist.map(h => ({ date: h.date, value: h.weightKg })), ' kg')}
+  </div>
+  <h3 style="margin:16px 0 8px">Medidas</h3>
+  <div class="card">
+    ${measureRows || '<p class="muted small">Sem medidas registradas. O personal registra peso e circunferências na avaliação física.</p>'}
+  </div>
+  <h3 style="margin:16px 0 8px">Progresso de carga</h3>
+  ${loadHist.length === 0 ? `<div class="card"><p class="muted small">Registre a carga em pelo menos 2 treinos do mesmo exercício para ver o gráfico de progresso.</p></div>`
+    : loadHist.map(s => `<div class="card"><h3>${esc(s.name)}</h3>
+        ${barChartHtml(s.points.map(p => ({ date: p.date, value: p.loadKg })), ' kg')}
+        <div class="kv" style="margin-top:8px"><span>De ${esc(String(s.points[0].loadKg))} kg para ${esc(String(s.points[s.points.length-1].loadKg))} kg</span><b>${deltaHtml(s.points[0].loadKg, s.points[s.points.length-1].loadKg, 'kg', false)}</b></div>
+      </div>`).join('')}
   <h3 style="margin:16px 0 8px">Maior carga por exercício</h3>
   <div class="card">
     ${records.length === 0 ? '<p class="muted small">Nenhum recorde registrado ainda. Conclua um treino marcando as cargas.</p>'
-      : records.map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(String(v))} kg</b></div>`).join('')}
+      : records.map(r => `<div class="kv"><span>${esc(r.name)}</span><b>${esc(String(r.maxLoadKg))} kg</b></div>`).join('')}
   </div>
-  <h3 style="margin:16px 0 8px">Histórico de peso</h3>
+  <h3 style="margin:16px 0 8px">Feedback dos treinos</h3>
   <div class="card">
-    ${hist.length === 0 ? '<p class="muted small">Sem avaliações com peso registradas.</p>' : `
-      <div class="bar-chart">${hist.slice(-10).map(h => `<div class="bar" style="height:${Math.max(6, Math.round(Number(h.weightKg)/maxW*100))}%"><span>${esc(String(h.weightKg))} kg</span></div>`).join('')}</div>
-      <div class="bar-labels">${hist.slice(-10).map(h => `<span>${fmtDate(h.date||h.createdAt).slice(0,5)}</span>`).join('')}</div>
-      <div style="margin-top:12px">${hist.slice(-10).map(h => `<div class="kv"><span>${fmtDate(h.date||h.createdAt)}</span><b>${esc(String(h.weightKg))} kg</b></div>`).join('')}</div>`}
+    ${fb.recent && fb.recent.length ? fb.recent.map(feedbackCardHtml).join('')
+      : '<p class="muted small">Nenhum feedback ainda. Ao finalizar o treino, o aluno avalia nota, esforço e pode comentar.</p>'}
   </div>
-  <div class="btn-row"><a class="btn btn-ghost" href="#/avaliacoes${!isSelf ? '?studentId='+sid : ''}">Ver avaliações</a></div>`;
+  <div class="btn-row"><a class="btn btn-ghost" href="#/avaliacoes${isTrainer() ? '?studentId='+sid : ''}">Ver avaliações</a></div>`;
 }
 
 /* ---------------- AVALIAÇÕES ---------------- */
@@ -2191,8 +2318,13 @@ async function renderAvaliacoes() {
         <div><label for="as-weight">Peso (kg)</label><input id="as-weight" type="number" step="0.1" min="20" max="300" required placeholder="Ex.: 82,5"></div>
         <div><label for="as-height">Altura (cm)</label><input id="as-height" type="number" min="100" max="230" required placeholder="Ex.: 178"></div>
         <div><label for="as-fat">% de gordura</label><input id="as-fat" type="number" step="0.1" min="0" max="70" placeholder="Ex.: 18,5"></div>
-        <div><label for="as-date">Data</label><input id="as-date" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
+        <div><label for="as-waist">Cintura (cm)</label><input id="as-waist" type="number" step="0.1" min="30" max="250" placeholder="Ex.: 84"></div>
+        <div><label for="as-chest">Peito (cm)</label><input id="as-chest" type="number" step="0.1" min="30" max="250" placeholder="Ex.: 102"></div>
+        <div><label for="as-arm">Braço (cm)</label><input id="as-arm" type="number" step="0.1" min="10" max="100" placeholder="Ex.: 38"></div>
+        <div><label for="as-thigh">Coxa (cm)</label><input id="as-thigh" type="number" step="0.1" min="20" max="150" placeholder="Ex.: 60"></div>
+        <div><label for="as-hip">Quadril (cm)</label><input id="as-hip" type="number" step="0.1" min="30" max="250" placeholder="Ex.: 98"></div>
       </div>
+      <p class="small muted" style="margin-top:8px">Medidas são opcionais — preencha as que você mediu. Elas aparecem no gráfico de progresso do aluno.</p>
       <label for="as-notes">Observações</label><textarea id="as-notes" rows="3" placeholder="Ex.: ganho de massa magra, ajuste de dieta…"></textarea>
       <div class="btn-row"><button class="btn" type="submit">Salvar avaliação</button></div>
     </form></div>` : ''}
@@ -2203,12 +2335,14 @@ async function renderAvaliacoes() {
       <div class="kv"><span>Altura</span><b>${a.heightCm ? a.heightCm + ' cm' : '—'}</b></div>
       <div class="kv"><span>% gordura</span><b>${a.bodyFat != null ? a.bodyFat + '%' : '—'}</b></div>
       ${a.heightCm && a.weightKg ? `<div class="kv"><span>IMC</span><b>${(a.weightKg / Math.pow(a.heightCm/100, 2)).toFixed(1)}</b></div>` : ''}
+      ${[['waistCm','Cintura'],['chestCm','Peito'],['armCm','Braço'],['thighCm','Coxa'],['hipCm','Quadril']].filter(([k]) => a[k] != null).map(([k,label]) => `<div class="kv"><span>${label}</span><b>${a[k]} cm</b></div>`).join('')}
       ${a.notes ? `<p class="small muted" style="margin-top:8px">${esc(a.notes)}</p>` : ''}
     </div>`).join('')}`;
   const form = $('#assess-form');
   if (form) form.addEventListener('submit', async e => {
     e.preventDefault();
-    const body = { studentId: sid, weightKg: Number($('#as-weight').value), heightCm: Number($('#as-height').value), bodyFat: $('#as-fat').value ? Number($('#as-fat').value) : undefined, notes: $('#as-notes').value.trim() || undefined };
+    const numOrUndef = id => $(id).value ? Number($(id).value) : undefined;
+    const body = { studentId: sid, weightKg: Number($('#as-weight').value), heightCm: Number($('#as-height').value), bodyFat: numOrUndef('#as-fat'), waistCm: numOrUndef('#as-waist'), chestCm: numOrUndef('#as-chest'), armCm: numOrUndef('#as-arm'), thighCm: numOrUndef('#as-thigh'), hipCm: numOrUndef('#as-hip'), notes: $('#as-notes').value.trim() || undefined };
     try { await apiPost('/assessments', body); toast('Avaliação salva!'); route(); }
     catch(err) { handleApiError(err); }
   });
@@ -2648,6 +2782,242 @@ async function renderChatConversation(sid) {
 }
 
 /* ---------------- CHECK-IN DIÁRIO (aluno) ---------------- */
+/* ---------------- ANAMNESE CUSTOMIZÁVEL ----------------
+   Personal cria modelos de questionário, salva e envia para o aluno;
+   aluno responde no app e o personal lê na ficha / nesta tela. */
+const ANAM_TYPES = [
+  ['texto', 'Texto livre'], ['sim_nao', 'Sim ou não'],
+  ['escolha', 'Escolha (opções)'], ['numero', 'Número'],
+];
+let anamDraft = null; // {id?, name, questions:[{label,type,optionsText}]}
+let anamResponsesCache = [];
+
+function anamQuestionField(q, i, answer) {
+  const name = `anam-q-${i}`;
+  if (q.type === 'sim_nao') {
+    return `<div class="mood-row">${['Sim', 'Não'].map(o => `<button type="button" class="mood-chip ${answer === o ? 'active' : ''}" data-anam-choice="${i}" data-value="${o}" onclick="setAnamChoice(${i},'${o}')">${o}</button>`).join('')}</div>
+    <input type="hidden" id="${name}" value="${esc(answer || '')}">`;
+  }
+  if (q.type === 'escolha') {
+    return `<div class="mood-row">${(q.options || []).map(o => `<button type="button" class="mood-chip ${answer === o ? 'active' : ''}" data-anam-choice="${i}" data-value="${esc(o)}" onclick="setAnamChoice(${i},this.dataset.value)">${esc(o)}</button>`).join('')}</div>
+    <input type="hidden" id="${name}" value="${esc(answer || '')}">`;
+  }
+  if (q.type === 'numero') {
+    return `<input id="${name}" type="number" step="any" inputmode="decimal" placeholder="Sua resposta em número" value="${esc(answer || '')}">`;
+  }
+  return `<textarea id="${name}" rows="2" maxlength="2000" placeholder="Sua resposta">${esc(answer || '')}</textarea>`;
+}
+window.setAnamChoice = function(i, value) {
+  const hidden = document.getElementById('anam-q-' + i);
+  if (hidden) hidden.value = value;
+  document.querySelectorAll(`[data-anam-choice="${i}"]`).forEach(b => b.classList.toggle('active', b.dataset.value === value));
+};
+
+async function renderAnamnese() {
+  view().innerHTML = `<h1>Anamnese</h1><p class="muted">Carregando…</p>`;
+  if (isTrainer()) return renderAnamneseTrainer();
+  let responses = [];
+  try { responses = await apiGet('/anamnesis/responses'); } catch(e) { handleApiError(e); }
+  anamResponsesCache = responses;
+  const pending = responses.filter(r => r.status === 'pending');
+  const answered = responses.filter(r => r.status === 'answered');
+  view().innerHTML = `
+  <div class="page-head"><div><h1>Anamnese</h1><p>Questionários do seu personal para conhecer você melhor.</p></div></div>
+  ${pending.length === 0 && answered.length === 0 ? `<div class="empty"><div class="big">${icon('clipboard')}</div><h3>Nenhuma anamnese por aqui</h3><p>Quando seu personal enviar um questionário, ele aparece nesta tela.</p></div>` : ''}
+  ${pending.map(r => `<div class="card" style="border-color:rgba(255,46,62,.45)">
+      <h3>${esc(r.templateName)}</h3>
+      <p class="small muted">Enviada em ${fmtDate(r.createdAt)} · ${r.questions.length} pergunta(s)</p>
+      <form onsubmit="return submitAnamnese(event,'${r.id}')">
+        ${r.questions.map((q, i) => `<label style="margin-top:14px">${i + 1}. ${esc(q.label)}</label>${anamQuestionField(q, i, '')}`).join('')}
+        <div class="btn-row"><button class="btn btn-block" type="submit">${icon('check')} Enviar respostas</button></div>
+      </form>
+    </div>`).join('')}
+  ${answered.length ? `<h3 style="margin:16px 0 8px">Já respondidas</h3>` + answered.map(r => anamAnsweredCard(r)).join('') : ''}`;
+}
+function anamAnsweredCard(r) {
+  return `<div class="card">
+    <div style="display:flex;justify-content:space-between;gap:10px"><b>${esc(r.templateName)}</b><span class="badge badge-ok">Respondida</span></div>
+    ${r.studentName ? `<div class="small muted">${esc(r.studentName)} · ${fmtDate(r.answeredAt || r.createdAt)}</div>` : `<div class="small muted">${fmtDate(r.answeredAt || r.createdAt)}</div>`}
+    ${r.questions.map((q, i) => `<div class="kv" style="align-items:flex-start"><span>${esc(q.label)}</span><b style="max-width:55%">${esc((r.answers || [])[i] || '—')}</b></div>`).join('')}
+  </div>`;
+}
+window.submitAnamnese = async function(ev, responseId) {
+  ev.preventDefault();
+  const r = anamResponsesCache.find(x => String(x.id) === String(responseId));
+  if (!r) return false;
+  const answers = r.questions.map((q, i) => {
+    const el = document.getElementById('anam-q-' + i);
+    return el ? el.value.trim() : '';
+  });
+  if (answers.some(a => a === '')) { toast('Responda todas as perguntas.', 'err'); return false; }
+  try {
+    await apiPost(`/anamnesis/responses/${responseId}/answer`, { answers });
+    toast('Anamnese enviada! Seu personal já pode ver.');
+    route();
+  } catch(e) { handleApiError(e); }
+  return false;
+};
+
+async function renderAnamneseTrainer() {
+  let templates = [], responses = [];
+  try {
+    templates = await apiGet('/anamnesis/templates');
+    responses = await apiGet('/anamnesis/responses');
+    await loadStudents().catch(() => {});
+  } catch(e) { handleApiError(e); }
+  const pending = responses.filter(r => r.status === 'pending');
+  const answered = responses.filter(r => r.status === 'answered');
+  view().innerHTML = `
+  <div class="page-head"><div><h1>Anamnese</h1><p>Monte seus questionários, salve como modelo e envie para os alunos responderem no app.</p></div></div>
+  <div class="btn-row" style="margin-top:0;margin-bottom:12px">
+    <button class="btn" onclick="anamNewTemplate()">${icon('plus')} Novo modelo</button>
+    <button class="btn btn-ghost" onclick="anamStarterTemplate()">${icon('sparkles')} Modelo inicial pronto</button>
+  </div>
+  <div id="anam-editor"></div>
+  <h3 style="margin:16px 0 8px">Meus modelos</h3>
+  ${templates.length === 0 ? `<div class="card muted small">Nenhum modelo ainda. Crie o primeiro ou use o modelo inicial pronto e ajuste as perguntas.</div>`
+    : templates.map(t => `<div class="card">
+        <div style="display:flex;justify-content:space-between;gap:10px"><b>${esc(t.name)}</b><span class="badge">${t.questions.length} pergunta(s)</span></div>
+        <p class="small muted" style="margin-top:6px">${t.questions.map(q => esc(q.label)).join(' · ')}</p>
+        <div class="btn-row">
+          <button class="btn btn-sm" onclick="anamAssignModal('${t.id}')">${icon('check')} Enviar para aluno</button>
+          <button class="btn btn-ghost btn-sm" onclick="anamEditTemplate('${t.id}')">Editar</button>
+          <button class="btn btn-ghost btn-sm" onclick="anamDeleteTemplate('${t.id}','${esc(t.name)}')">Excluir</button>
+        </div>
+      </div>`).join('')}
+  ${pending.length ? `<h3 style="margin:16px 0 8px">Aguardando resposta</h3>` + pending.map(r => `<div class="card"><div class="kv"><span>${esc(r.studentName || 'Aluno')} · ${esc(r.templateName)}</span><b>${fmtDate(r.createdAt)}</b></div></div>`).join('') : ''}
+  ${answered.length ? `<h3 style="margin:16px 0 8px">Respondidas</h3>` + answered.map(r => anamAnsweredCard(r)).join('') : ''}`;
+  window.__anamTemplates = templates;
+}
+window.anamStarterTemplate = function() {
+  anamDraft = {
+    id: null, name: 'Anamnese inicial',
+    questions: [
+      { label: 'Qual é o seu objetivo principal?', type: 'escolha', optionsText: 'Emagrecer, Ganhar massa, Condicionamento, Saúde' },
+      { label: 'Você tem alguma lesão, dor ou limitação?', type: 'texto', optionsText: '' },
+      { label: 'Toma algum medicamento contínuo?', type: 'sim_nao', optionsText: '' },
+      { label: 'Quantos dias por semana consegue treinar?', type: 'numero', optionsText: '' },
+      { label: 'Já treinou antes? Por quanto tempo?', type: 'texto', optionsText: '' },
+      { label: 'Como está seu sono e sua alimentação hoje?', type: 'texto', optionsText: '' },
+    ],
+  };
+  renderAnamEditor();
+};
+window.anamNewTemplate = function() {
+  anamDraft = { id: null, name: '', questions: [{ label: '', type: 'texto', optionsText: '' }] };
+  renderAnamEditor();
+};
+window.anamEditTemplate = function(id) {
+  const t = (window.__anamTemplates || []).find(x => String(x.id) === String(id));
+  if (!t) return;
+  anamDraft = {
+    id: t.id, name: t.name,
+    questions: t.questions.map(q => ({ label: q.label, type: q.type, optionsText: (q.options || []).join(', ') })),
+  };
+  renderAnamEditor();
+};
+function readAnamEditor() {
+  if (!anamDraft) return;
+  const nameEl = $('#anam-name');
+  if (nameEl) anamDraft.name = nameEl.value;
+  anamDraft.questions.forEach((q, i) => {
+    const label = document.getElementById('anam-label-' + i);
+    const type = document.getElementById('anam-type-' + i);
+    const options = document.getElementById('anam-options-' + i);
+    if (label) q.label = label.value;
+    if (type) q.type = type.value;
+    if (options) q.optionsText = options.value;
+  });
+}
+function renderAnamEditor() {
+  const box = $('#anam-editor');
+  if (!box || !anamDraft) return;
+  box.innerHTML = `<div class="card" style="border-color:rgba(255,46,62,.45)">
+    <h3>${anamDraft.id ? 'Editar modelo' : 'Novo modelo de anamnese'}</h3>
+    <label for="anam-name">Nome do modelo</label>
+    <input id="anam-name" maxlength="120" placeholder="Ex.: Anamnese inicial, Check-in mensal…" value="${esc(anamDraft.name)}">
+    ${anamDraft.questions.map((q, i) => `<div class="card" style="margin-top:12px">
+      <label for="anam-label-${i}">Pergunta ${i + 1}</label>
+      <input id="anam-label-${i}" maxlength="300" placeholder="Ex.: Você tem alguma lesão?" value="${esc(q.label)}">
+      <div class="grid grid-2" style="margin-top:8px">
+        <div><label for="anam-type-${i}">Tipo de resposta</label>
+          <select id="anam-type-${i}" onchange="readAnamEditor();renderAnamEditor()">${ANAM_TYPES.map(([v, l]) => `<option value="${v}" ${q.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        ${q.type === 'escolha' ? `<div><label for="anam-options-${i}">Opções (separadas por vírgula)</label>
+          <input id="anam-options-${i}" placeholder="Ex.: Emagrecer, Ganhar massa" value="${esc(q.optionsText || '')}"></div>` : ''}
+      </div>
+      ${anamDraft.questions.length > 1 ? `<div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="anamRemoveQuestion(${i})">Remover pergunta</button></div>` : ''}
+    </div>`).join('')}
+    <div class="btn-row">
+      <button class="btn btn-ghost" style="flex:1" onclick="anamAddQuestion()">${icon('plus')} Adicionar pergunta</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-ghost" style="flex:1" onclick="anamDraft=null;renderAnamEditor()">Cancelar</button>
+      <button class="btn" style="flex:1" onclick="anamSaveTemplate()">${icon('check')} Salvar modelo</button>
+    </div>
+  </div>`;
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+window.readAnamEditor = readAnamEditor;
+window.renderAnamEditor = renderAnamEditor;
+window.anamAddQuestion = function() {
+  readAnamEditor();
+  anamDraft.questions.push({ label: '', type: 'texto', optionsText: '' });
+  renderAnamEditor();
+};
+window.anamRemoveQuestion = function(i) {
+  readAnamEditor();
+  anamDraft.questions.splice(i, 1);
+  renderAnamEditor();
+};
+window.anamSaveTemplate = async function() {
+  readAnamEditor();
+  const name = (anamDraft.name || '').trim();
+  if (!name) { toast('Dê um nome ao modelo.', 'err'); return; }
+  const questions = anamDraft.questions.map(q => ({
+    label: (q.label || '').trim(),
+    type: q.type,
+    options: q.type === 'escolha' ? (q.optionsText || '').split(',').map(o => o.trim()).filter(Boolean) : undefined,
+  }));
+  if (questions.some(q => !q.label)) { toast('Preencha todas as perguntas.', 'err'); return; }
+  if (questions.some(q => q.type === 'escolha' && (!q.options || q.options.length < 2))) {
+    toast('Pergunta de escolha precisa de pelo menos 2 opções.', 'err'); return;
+  }
+  try {
+    if (anamDraft.id) await apiPut('/anamnesis/templates/' + anamDraft.id, { name, questions });
+    else await apiPost('/anamnesis/templates', { name, questions });
+    anamDraft = null;
+    toast('Modelo de anamnese salvo!');
+    route();
+  } catch(e) { handleApiError(e); }
+};
+window.anamDeleteTemplate = function(id, name) {
+  confirmModal('Excluir modelo', `Excluir o modelo "${name}"? Respostas já enviadas continuam salvas.`, 'Excluir', async () => {
+    try { await apiDel('/anamnesis/templates/' + id); toast('Modelo excluído.'); route(); }
+    catch(e) { handleApiError(e); }
+  });
+};
+window.anamAssignModal = function(templateId) {
+  const students = (state.students || []).filter(s => s.active !== false);
+  if (!students.length) { toast('Cadastre um aluno primeiro.', 'err'); return; }
+  openModal(`<h3 class="title-ico"><span class="ico-chip">${icon('clipboardCheck')}</span>Enviar anamnese</h3>
+    <label for="anam-assign-student">Aluno</label>
+    <select id="anam-assign-student">${students.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
+    <p class="small muted" style="margin-top:8px">O aluno responde no app, na tela Anamnese.</p>
+    <div class="btn-row">
+      <button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Cancelar</button>
+      <button class="btn" style="flex:1" onclick="anamAssign('${templateId}')">Enviar</button>
+    </div>`);
+};
+window.anamAssign = async function(templateId) {
+  const studentId = $('#anam-assign-student').value;
+  try {
+    await apiPost('/anamnesis/assign', { templateId, studentId });
+    closeModal();
+    toast('Anamnese enviada para o aluno!');
+    route();
+  } catch(e) { handleApiError(e); }
+};
+
 const MOODS = ['Ótimo', 'Bem', 'Mais ou menos', 'Cansado', 'Mal'];
 let checkinMood = '';
 window.setCheckinMood = function(m) {
