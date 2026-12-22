@@ -584,3 +584,13 @@ input[type=checkbox]{accent-color:var(--red)}
 
 /* grade de 3 campos (formulário da IA de dieta) */
 .mini{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:10px}
+
+/* Feedback pós-treino + anamnese (2026-12-22) */
+.fb-star{padding:10px 13px}
+.fb-star .ico{width:20px;height:20px}
+.fb-star.active{background:linear-gradient(135deg,#FF2E3E,#B00710);border-color:transparent;color:#fff}
+.fb-effort{min-width:44px;min-height:44px;padding:10px 0;text-align:center}
+.fb-stars{display:inline-flex;gap:1px;color:var(--faint)}
+.fb-stars .ico{width:15px;height:15px}
+.fb-stars .on{color:#FFB020}
+.mood-row{flex-wrap:wrap}
