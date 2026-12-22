@@ -283,6 +283,56 @@ CREATE TABLE IF NOT EXISTS assistant_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_assistant_messages_user
   ON assistant_messages (user_type, user_id, id);
+
+-- Feedback pós-treino estruturado (2026-12-22, inspirado no Treino.io):
+-- um por sessão concluída. rating 1-5 (nota), effort 1-10 (esforço/RPE),
+-- comment livre. O personal vê na ficha do aluno e na evolução.
+CREATE TABLE IF NOT EXISTS workout_feedbacks (
+  id ${ID()},
+  session_id INTEGER NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  workout_id INTEGER REFERENCES workouts(id),
+  rating INTEGER,
+  effort INTEGER,
+  comment TEXT,
+  created_at ${TS()} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feedbacks_student
+  ON workout_feedbacks (student_id, created_at);
+
+-- Anamnese customizável com modelos salvos (2026-12-22): o personal cria o
+-- questionário (questions = JSON [{label, type, options?}], type:
+-- 'texto'|'sim_nao'|'escolha'|'numero'), atribui a um aluno e o aluno
+-- responde. A resposta guarda snapshot das perguntas para o histórico não
+-- mudar se o modelo for editado/apagado depois.
+CREATE TABLE IF NOT EXISTS anamnesis_templates (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  name TEXT NOT NULL,
+  questions TEXT NOT NULL,
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()}
+);
+CREATE INDEX IF NOT EXISTS idx_anamnesis_templates_trainer
+  ON anamnesis_templates (trainer_id);
+
+CREATE TABLE IF NOT EXISTS anamnesis_responses (
+  id ${ID()},
+  template_id INTEGER REFERENCES anamnesis_templates(id) ON DELETE SET NULL,
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  template_name TEXT NOT NULL,
+  questions TEXT NOT NULL,
+  answers TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at ${TS()} NOT NULL,
+  answered_at ${TS()}
+);
+CREATE INDEX IF NOT EXISTS idx_anamnesis_responses_student
+  ON anamnesis_responses (student_id, status);
+CREATE INDEX IF NOT EXISTS idx_anamnesis_responses_trainer
+  ON anamnesis_responses (trainer_id, status);
 `;
 
 function loadJson(file) {
@@ -401,6 +451,13 @@ async function seed() {
   await run(
     "DELETE FROM ficha_credits WHERE source = 'inicial' AND status = 'available'"
   );
+  // Progresso com medidas (2026-12-22): circunferências na avaliação física,
+  // em números (sem foto — storage grátis não comporta por enquanto).
+  for (const col of ['waist_cm', 'chest_cm', 'arm_cm', 'thigh_cm', 'hip_cm']) {
+    try {
+      await exec(`ALTER TABLE assessments ADD COLUMN ${col} REAL`);
+    } catch (_) { /* coluna já existe */ }
+  }
   return seedCatalog();
 }
 
