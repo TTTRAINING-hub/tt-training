@@ -987,14 +987,46 @@ router.delete('/workouts/:id', requireAuth, requireTrainer, async (req, res, nex
 
 // ---------------------------------------------------------------- sessões de treino
 
+// Feedback pós-treino estruturado: nota 1-5, esforço 1-10, comentário.
+// Retorna {rating, effort, comment} normalizado, null se não veio nada,
+// ou 'INVALID' se veio fora da faixa.
+function normalizeFeedback(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rating = raw.rating == null || raw.rating === '' ? null : Number(raw.rating);
+  const effort = raw.effort == null || raw.effort === '' ? null : Number(raw.effort);
+  const comment = raw.comment ? String(raw.comment).trim().slice(0, 1000) : null;
+  if (rating != null && (!Number.isInteger(rating) || rating < 1 || rating > 5)) return 'INVALID';
+  if (effort != null && (!Number.isInteger(effort) || effort < 1 || effort > 10)) return 'INVALID';
+  if (rating == null && effort == null && !comment) return null;
+  return { rating, effort, comment };
+}
+
+function feedbackPublic(f) {
+  return {
+    id: f.id,
+    sessionId: f.session_id,
+    studentId: f.student_id,
+    workoutId: f.workout_id || null,
+    workoutName: f.workout_name || null,
+    rating: f.rating == null ? null : Number(f.rating),
+    effort: f.effort == null ? null : Number(f.effort),
+    comment: f.comment || null,
+    createdAt: f.created_at,
+  };
+}
+
 // POST /api/sessions — aluno registra um treino concluído, com os logs.
 router.post('/sessions', requireAuth, async (req, res, next) => {
   try {
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra a sessão de treino.');
     }
-    const { workoutId, logs } = req.body || {};
+    const { workoutId, logs, feedback } = req.body || {};
     if (!workoutId) return bad(res, 400, 'VALIDATION', 'Informe o treino (workoutId).');
+    const fb = normalizeFeedback(feedback);
+    if (fb === 'INVALID') {
+      return bad(res, 400, 'VALIDATION', 'Feedback inválido: nota de 1 a 5 e esforço de 1 a 10.');
+    }
     const workout = await get(
       'SELECT * FROM workouts WHERE id = $1 AND student_id = $2',
       [workoutId, req.auth.userId]
@@ -1015,6 +1047,14 @@ router.post('/sessions', requireAuth, async (req, res, next) => {
           [id, log.exerciseId, log.setNumber, log.reps ?? null, log.loadKg ?? null]
         );
       }
+      if (fb) {
+        await tx.run(
+          `INSERT INTO workout_feedbacks
+             (session_id, student_id, trainer_id, workout_id, rating, effort, comment, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [id, req.auth.userId, workout.trainer_id, workout.id, fb.rating, fb.effort, fb.comment, startedAt]
+        );
+      }
       return id;
     });
     const session = await get('SELECT * FROM sessions WHERE id = $1', [sessionId]);
@@ -1032,6 +1072,7 @@ router.post('/sessions', requireAuth, async (req, res, next) => {
         reps: l.reps,
         loadKg: l.load_kg,
       })),
+      feedback: fb,
     });
   } catch (err) {
     return next(err);
@@ -1072,6 +1113,294 @@ router.get('/sessions', requireAuth, async (req, res, next) => {
   }
 });
 
+// POST /api/sessions/:id/feedback — aluno registra/edita o feedback de uma
+// sessão já concluída (upsert por sessão).
+router.post('/sessions/:id/feedback', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra o feedback do treino.');
+    }
+    const fb = normalizeFeedback(req.body || {});
+    if (!fb || fb === 'INVALID') {
+      return bad(res, 400, 'VALIDATION', 'Informe nota (1 a 5), esforço (1 a 10) ou um comentário.');
+    }
+    const session = await get(
+      `SELECT s.*, w.trainer_id FROM sessions s JOIN workouts w ON w.id = s.workout_id
+       WHERE s.id = $1 AND s.student_id = $2`,
+      [req.params.id, req.auth.userId]
+    );
+    if (!session) return bad(res, 404, 'NOT_FOUND', 'Sessão não encontrada.');
+    await run(
+      `INSERT INTO workout_feedbacks
+         (session_id, student_id, trainer_id, workout_id, rating, effort, comment, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (session_id) DO UPDATE SET
+         rating = EXCLUDED.rating, effort = EXCLUDED.effort, comment = EXCLUDED.comment`,
+      [session.id, req.auth.userId, session.trainer_id, session.workout_id, fb.rating, fb.effort, fb.comment, nowIso()]
+    );
+    const row = await get('SELECT * FROM workout_feedbacks WHERE session_id = $1', [session.id]);
+    return res.json(feedbackPublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/feedback?studentId=&limit=30 — personal dono ou o próprio aluno.
+router.get('/feedback', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver os seus próprios feedbacks.');
+      }
+    }
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    const rows = await query(
+      `SELECT f.*, w.name AS workout_name FROM workout_feedbacks f
+       LEFT JOIN workouts w ON w.id = f.workout_id
+       WHERE f.student_id = $1 ORDER BY f.created_at DESC, f.id DESC LIMIT $2`,
+      [targetStudentId, limit]
+    );
+    return res.json(rows.map(feedbackPublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- anamnese
+// Questionário customizável do personal, com modelos salvos e reutilizáveis.
+// Perguntas: [{label, type: 'texto'|'sim_nao'|'escolha'|'numero', options?}]
+
+const ANAMNESIS_TYPES = ['texto', 'sim_nao', 'escolha', 'numero'];
+
+function normalizeQuestions(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return null;
+  const out = [];
+  for (const q of raw) {
+    const label = q && q.label ? String(q.label).trim().slice(0, 300) : '';
+    const type = q && ANAMNESIS_TYPES.includes(q.type) ? q.type : 'texto';
+    if (!label) return null;
+    const item = { label, type };
+    if (type === 'escolha') {
+      const options = (Array.isArray(q.options) ? q.options : [])
+        .map((o) => String(o).trim().slice(0, 120))
+        .filter(Boolean)
+        .slice(0, 12);
+      if (options.length < 2) return null;
+      item.options = options;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function parseJsonSafe(text, fallback) {
+  try { return JSON.parse(text); } catch (_) { return fallback; }
+}
+
+function anamnesisTemplatePublic(t) {
+  return {
+    id: t.id,
+    name: t.name,
+    questions: parseJsonSafe(t.questions, []),
+    createdAt: t.created_at,
+    updatedAt: t.updated_at || null,
+  };
+}
+
+function anamnesisResponsePublic(r) {
+  return {
+    id: r.id,
+    templateId: r.template_id || null,
+    studentId: r.student_id,
+    studentName: r.student_name || null,
+    templateName: r.template_name,
+    questions: parseJsonSafe(r.questions, []),
+    answers: r.answers ? parseJsonSafe(r.answers, []) : null,
+    status: r.status,
+    createdAt: r.created_at,
+    answeredAt: r.answered_at || null,
+  };
+}
+
+// GET /api/anamnesis/templates — modelos do personal.
+router.get('/anamnesis/templates', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const rows = await query(
+      'SELECT * FROM anamnesis_templates WHERE trainer_id = $1 ORDER BY created_at DESC, id DESC',
+      [req.auth.userId]
+    );
+    return res.json(rows.map(anamnesisTemplatePublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/anamnesis/templates {name, questions}
+router.post('/anamnesis/templates', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const name = req.body && req.body.name ? String(req.body.name).trim().slice(0, 120) : '';
+    const questions = normalizeQuestions(req.body && req.body.questions);
+    if (!name) return bad(res, 400, 'VALIDATION', 'Dê um nome ao modelo de anamnese.');
+    if (!questions) {
+      return bad(res, 400, 'VALIDATION', 'Monte ao menos uma pergunta (perguntas de escolha precisam de 2+ opções).');
+    }
+    const inserted = await run(
+      `INSERT INTO anamnesis_templates (trainer_id, name, questions, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+      [req.auth.userId, name, JSON.stringify(questions), nowIso(), nowIso()]
+    );
+    const row = await get('SELECT * FROM anamnesis_templates WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json(anamnesisTemplatePublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/anamnesis/templates/:id {name, questions}
+router.put('/anamnesis/templates/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const tpl = await get(
+      'SELECT * FROM anamnesis_templates WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!tpl) return bad(res, 404, 'NOT_FOUND', 'Modelo de anamnese não encontrado.');
+    const name = req.body && req.body.name ? String(req.body.name).trim().slice(0, 120) : tpl.name;
+    const questions = req.body && req.body.questions !== undefined
+      ? normalizeQuestions(req.body.questions)
+      : parseJsonSafe(tpl.questions, []);
+    if (!questions || !questions.length) {
+      return bad(res, 400, 'VALIDATION', 'Monte ao menos uma pergunta (perguntas de escolha precisam de 2+ opções).');
+    }
+    await run(
+      'UPDATE anamnesis_templates SET name = $1, questions = $2, updated_at = $3 WHERE id = $4',
+      [name, JSON.stringify(questions), nowIso(), tpl.id]
+    );
+    const row = await get('SELECT * FROM anamnesis_templates WHERE id = $1', [tpl.id]);
+    return res.json(anamnesisTemplatePublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/anamnesis/templates/:id — respostas já enviadas ficam (snapshot).
+router.delete('/anamnesis/templates/:id', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const tpl = await get(
+      'SELECT * FROM anamnesis_templates WHERE id = $1 AND trainer_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!tpl) return bad(res, 404, 'NOT_FOUND', 'Modelo de anamnese não encontrado.');
+    await run('DELETE FROM anamnesis_templates WHERE id = $1', [tpl.id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/anamnesis/assign {templateId, studentId} — envia pro aluno responder.
+router.post('/anamnesis/assign', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { templateId, studentId } = req.body || {};
+    if (!templateId || !studentId) {
+      return bad(res, 400, 'VALIDATION', 'Informe o modelo e o aluno.');
+    }
+    const tpl = await get(
+      'SELECT * FROM anamnesis_templates WHERE id = $1 AND trainer_id = $2',
+      [templateId, req.auth.userId]
+    );
+    if (!tpl) return bad(res, 404, 'NOT_FOUND', 'Modelo de anamnese não encontrado.');
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const inserted = await run(
+      `INSERT INTO anamnesis_responses
+         (template_id, trainer_id, student_id, template_name, questions, status, created_at)
+       VALUES ($1,$2,$3,$4,$5,'pending',$6) RETURNING id`,
+      [tpl.id, req.auth.userId, student.id, tpl.name, tpl.questions, nowIso()]
+    );
+    const row = await get('SELECT * FROM anamnesis_responses WHERE id = $1', [inserted.lastID]);
+    return res.status(201).json(anamnesisResponsePublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/anamnesis/responses?studentId= — personal: dos seus alunos (ou de
+// um aluno); aluno: as próprias (pendentes e respondidas).
+router.get('/anamnesis/responses', requireAuth, async (req, res, next) => {
+  try {
+    let rows;
+    if (req.auth.userType === 'trainer') {
+      if (req.query.studentId) {
+        const student = await studentOfTrainer(req.query.studentId, req.auth.userId);
+        if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+        rows = await query(
+          `SELECT r.*, s.name AS student_name FROM anamnesis_responses r
+           JOIN students s ON s.id = r.student_id
+           WHERE r.trainer_id = $1 AND r.student_id = $2
+           ORDER BY r.created_at DESC, r.id DESC`,
+          [req.auth.userId, student.id]
+        );
+      } else {
+        rows = await query(
+          `SELECT r.*, s.name AS student_name FROM anamnesis_responses r
+           JOIN students s ON s.id = r.student_id
+           WHERE r.trainer_id = $1 ORDER BY r.created_at DESC, r.id DESC LIMIT 100`,
+          [req.auth.userId]
+        );
+      }
+    } else {
+      rows = await query(
+        `SELECT * FROM anamnesis_responses WHERE student_id = $1
+         ORDER BY created_at DESC, id DESC`,
+        [req.auth.userId]
+      );
+    }
+    return res.json(rows.map(anamnesisResponsePublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/anamnesis/responses/:id/answer {answers: [...]} — aluno responde.
+router.post('/anamnesis/responses/:id/answer', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno responde a anamnese.');
+    }
+    const row = await get(
+      'SELECT * FROM anamnesis_responses WHERE id = $1 AND student_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!row) return bad(res, 404, 'NOT_FOUND', 'Anamnese não encontrada.');
+    const questions = parseJsonSafe(row.questions, []);
+    const raw = Array.isArray(req.body && req.body.answers) ? req.body.answers : null;
+    if (!raw || raw.length !== questions.length) {
+      return bad(res, 400, 'VALIDATION', 'Responda todas as perguntas da anamnese.');
+    }
+    const answers = raw.map((a) => (a == null ? '' : String(a).trim().slice(0, 2000)));
+    if (answers.some((a) => a === '')) {
+      return bad(res, 400, 'VALIDATION', 'Responda todas as perguntas da anamnese.');
+    }
+    await run(
+      `UPDATE anamnesis_responses SET answers = $1, status = 'answered', answered_at = $2
+       WHERE id = $3`,
+      [JSON.stringify(answers), nowIso(), row.id]
+    );
+    const updated = await get('SELECT * FROM anamnesis_responses WHERE id = $1', [row.id]);
+    return res.json(anamnesisResponsePublic(updated));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // GET /api/evolution/:studentId — personal dono ou o próprio aluno.
 router.get('/evolution/:studentId', requireAuth, async (req, res, next) => {
   try {
@@ -1106,13 +1435,70 @@ router.get('/evolution/:studentId', requireAuth, async (req, res, next) => {
       }
     }
     const assessments = await query(
-      'SELECT * FROM assessments WHERE student_id = $1 AND weight_kg IS NOT NULL ORDER BY created_at ASC',
+      'SELECT * FROM assessments WHERE student_id = $1 ORDER BY created_at ASC, id ASC',
       [student.id]
     );
+    const numOrNull = (v) => (v == null ? null : Number(v));
+    // Série de carga por exercício (maior carga de cada sessão), para o
+    // gráfico de progresso — só exercícios com 2+ sessões registradas.
+    const loadLogs = await query(
+      `SELECT sl.exercise_id, sl.load_kg, s.id AS session_id, s.started_at, e.name AS exercise_name
+       FROM session_logs sl
+       JOIN sessions s ON s.id = sl.session_id
+       JOIN exercises e ON e.id = sl.exercise_id
+       WHERE s.student_id = $1 AND sl.load_kg IS NOT NULL AND sl.load_kg > 0
+       ORDER BY s.started_at ASC, s.id ASC`,
+      [student.id]
+    );
+    const seriesByExercise = {};
+    for (const log of loadLogs) {
+      const key = log.exercise_id;
+      if (!seriesByExercise[key]) {
+        seriesByExercise[key] = { exerciseId: log.exercise_id, name: log.exercise_name, bySession: {} };
+      }
+      const cur = seriesByExercise[key].bySession[log.session_id];
+      if (!cur || Number(log.load_kg) > cur.loadKg) {
+        seriesByExercise[key].bySession[log.session_id] = { date: log.started_at, loadKg: Number(log.load_kg) };
+      }
+    }
+    const loadHistory = Object.values(seriesByExercise)
+      .map((s) => ({ exerciseId: s.exerciseId, name: s.name, points: Object.values(s.bySession) }))
+      .filter((s) => s.points.length >= 2)
+      .sort((a, b) => b.points.length - a.points.length)
+      .slice(0, 6);
+    const feedbacks = await query(
+      `SELECT f.*, w.name AS workout_name FROM workout_feedbacks f
+       LEFT JOIN workouts w ON w.id = f.workout_id
+       WHERE f.student_id = $1 ORDER BY f.created_at DESC, f.id DESC LIMIT 10`,
+      [student.id]
+    );
+    const ratings = feedbacks.filter((f) => f.rating != null).map((f) => Number(f.rating));
+    const efforts = feedbacks.filter((f) => f.effort != null).map((f) => Number(f.effort));
+    const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null);
     return res.json({
       sessions: Number(countRow.n),
-      maxLoadByExercise: Object.values(maxByExercise),
-      weightHistory: assessments.map((a) => ({ date: a.created_at, weightKg: Number(a.weight_kg) })),
+      maxLoadByExercise: Object.values(maxByExercise)
+        .sort((a, b) => b.maxLoadKg - a.maxLoadKg),
+      loadHistory,
+      weightHistory: assessments
+        .filter((a) => a.weight_kg != null)
+        .map((a) => ({ date: a.created_at, weightKg: Number(a.weight_kg) })),
+      measuresHistory: assessments.map((a) => ({
+        date: a.created_at,
+        weightKg: numOrNull(a.weight_kg),
+        bodyFat: numOrNull(a.body_fat),
+        waistCm: numOrNull(a.waist_cm),
+        chestCm: numOrNull(a.chest_cm),
+        armCm: numOrNull(a.arm_cm),
+        thighCm: numOrNull(a.thigh_cm),
+        hipCm: numOrNull(a.hip_cm),
+      })),
+      feedback: {
+        recent: feedbacks.map(feedbackPublic),
+        avgRating: avg(ratings),
+        avgEffort: avg(efforts),
+        count: feedbacks.length,
+      },
     });
   } catch (err) {
     return next(err);
@@ -1824,28 +2210,44 @@ router.get('/diet/adherence', requireAuth, async (req, res, next) => {
 
 // ---------------------------------------------------------------- avaliações
 
-// POST /api/assessments
+function assessmentPublic(a) {
+  const num = (v) => (v == null ? null : Number(v));
+  return {
+    id: a.id,
+    studentId: a.student_id,
+    weightKg: num(a.weight_kg),
+    heightCm: num(a.height_cm),
+    bodyFat: num(a.body_fat),
+    waistCm: num(a.waist_cm),
+    chestCm: num(a.chest_cm),
+    armCm: num(a.arm_cm),
+    thighCm: num(a.thigh_cm),
+    hipCm: num(a.hip_cm),
+    notes: a.notes,
+    createdAt: a.created_at,
+  };
+}
+
+// POST /api/assessments — peso/altura/% gordura + medidas em cm (opcionais).
 router.post('/assessments', requireAuth, requireTrainer, async (req, res, next) => {
   try {
-    const { studentId, weightKg, heightCm, bodyFat, notes } = req.body || {};
-    if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
-    const student = await studentOfTrainer(studentId, req.auth.userId);
+    const b = req.body || {};
+    if (!b.studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+    const student = await studentOfTrainer(b.studentId, req.auth.userId);
     if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const num = (v) => (v == null || v === '' ? null : Number(v));
     const inserted = await run(
-      `INSERT INTO assessments (student_id, weight_kg, height_cm, body_fat, notes, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-      [student.id, weightKg ?? null, heightCm ?? null, bodyFat ?? null, notes || null, nowIso()]
+      `INSERT INTO assessments
+         (student_id, weight_kg, height_cm, body_fat, waist_cm, chest_cm, arm_cm, thigh_cm, hip_cm, notes, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [
+        student.id, num(b.weightKg), num(b.heightCm), num(b.bodyFat),
+        num(b.waistCm), num(b.chestCm), num(b.armCm), num(b.thighCm), num(b.hipCm),
+        b.notes || null, nowIso(),
+      ]
     );
     const a = await get('SELECT * FROM assessments WHERE id = $1', [inserted.lastID]);
-    return res.status(201).json({
-      id: a.id,
-      studentId: a.student_id,
-      weightKg: a.weight_kg,
-      heightCm: a.height_cm,
-      bodyFat: a.body_fat,
-      notes: a.notes,
-      createdAt: a.created_at,
-    });
+    return res.status(201).json(assessmentPublic(a));
   } catch (err) {
     return next(err);
   }
@@ -1871,17 +2273,7 @@ router.get('/assessments', requireAuth, async (req, res, next) => {
       'SELECT * FROM assessments WHERE student_id = $1 ORDER BY created_at DESC',
       [targetStudentId]
     );
-    return res.json(
-      rows.map((a) => ({
-        id: a.id,
-        studentId: a.student_id,
-        weightKg: a.weight_kg,
-        heightCm: a.height_cm,
-        bodyFat: a.body_fat,
-        notes: a.notes,
-        createdAt: a.created_at,
-      }))
-    );
+    return res.json(rows.map(assessmentPublic));
   } catch (err) {
     return next(err);
   }
