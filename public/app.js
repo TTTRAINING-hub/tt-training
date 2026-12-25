@@ -4,10 +4,68 @@
 const API = '/api';
 const GROUPS = ['Peitoral','Costas','Quadríceps','Posterior de coxa','Glúteos','Ombros','Bíceps','Tríceps','Abdômen','Panturrilha','Mobilidade'];
 const PLANS_FALLBACK = [
-  { id:'essencial', name:'Essencial', priceCents:3900, studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
-  { id:'pro', name:'Pro', priceCents:5900, studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta'] },
-  { id:'academia', name:'Academia', priceCents:9900, studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Gestão da academia e da equipe de personais'] },
+  { id:'essencial', name:'Essencial', priceCents:3900, priceLabel:'R$ 39/mês', studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
+  { id:'pro', name:'Pro', priceCents:5900, priceLabel:'R$ 59/mês', studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta'] },
+  { id:'academia', name:'Academia', priceCents:9900, priceLabel:'R$ 99+/mês', studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Gestão da academia e da equipe de personais'] },
 ];
+// Academia é "a partir de" (R$ 99+/mês), nunca preço fechado. O priceLabel
+// vem do servidor (/api/plans) ou do fallback acima — fonte única de exibição.
+function planPriceLabel(plan) {
+  if (plan && plan.priceLabel) return plan.priceLabel;
+  if (plan && plan.id === 'academia') return 'R$ 99+/mês';
+  return plan ? 'R$ ' + Math.round((plan.priceCents||0)/100) + '/mês' : '';
+}
+function planPriceShort(plan) { return planPriceLabel(plan).replace('/mês',''); }
+
+/* Instrumentação fase 1: UTM de origem + eventos públicos da landing.
+   Sem nome/e-mail/CPF — só nome do evento e UTM sanitizada no servidor. */
+function captureUtm() {
+  try {
+    const params = new URLSearchParams(location.search);
+    const hashQuery = (location.hash.split('?')[1] || '');
+    const hashParams = new URLSearchParams(hashQuery);
+    const get = (k) => params.get(k) || hashParams.get(k) || '';
+    const utm = {
+      source: get('utm_source'), medium: get('utm_medium'),
+      campaign: get('utm_campaign'), content: get('utm_content'),
+    };
+    if (utm.source || utm.medium || utm.campaign || utm.content) {
+      localStorage.setItem('tt_utm', JSON.stringify(utm));
+      return utm;
+    }
+  } catch(_) {}
+  return getUtm();
+}
+function getUtm() {
+  try { return JSON.parse(localStorage.getItem('tt_utm') || '{}') || {}; } catch(_) { return {}; }
+}
+function trackEventClient(event) {
+  try {
+    fetch(API + '/events', {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event, utm: getUtm() }),
+    }).catch(() => {});
+  } catch(_) {}
+}
+function trackOncePerSession(event) {
+  try {
+    const key = 'tt_evt_' + event;
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, '1');
+  } catch(_) {}
+  trackEventClient(event);
+}
+window.scrollToRegister = function() {
+  trackEventClient('cta_trial_click');
+  const block = document.getElementById('register-block');
+  if (block) block.scrollIntoView({ behavior:'smooth', block:'start' });
+  setTimeout(() => { const el = document.getElementById('reg-name'); if (el) el.focus({ preventScroll:true }); }, 400);
+};
+window.scrollToLogin = function() {
+  const el = document.getElementById('login-email');
+  if (el) { el.scrollIntoView({ behavior:'smooth', block:'center' }); setTimeout(() => el.focus({ preventScroll:true }), 400); }
+};
 
 const CPF_NOTICE = 'Usamos o CPF só para identificar sua conta (uma conta por CPF). Ele nunca aparece inteiro para outras pessoas.';
 function maskCpfInput(v) {
@@ -444,6 +502,18 @@ function renderLogin() {
       <button id="role-trainer" class="${authRole==='trainer'?'active':''}" onclick="setAuthRole('trainer')">Sou Personal</button>
       <button id="role-student" class="${authRole==='student'?'active':''}" onclick="setAuthRole('student')">Sou Aluno</button>
     </div>
+    ${authRole === 'trainer' ? `
+    <section class="offer" aria-label="Oferta para personal trainers">
+      <div class="eyebrow">Para personal trainers</div>
+      <h2>21 dias grátis, tudo liberado.<br>Depois, a partir de R$ 39/mês.</h2>
+      <p>Sem cartão no cadastro e sem taxa de adesão. Durante os 21 dias, alunos ilimitados e todos os recursos liberados. Depois, todos os planos têm os mesmos recursos — o que muda é o limite de alunos.</p>
+      <div class="plans">
+        ${PLANS_FALLBACK.map(plan => `<div class="plan"><div class="pname">${esc(plan.name)}</div><div class="pprice">${esc(planPriceShort(plan))}<small>/mês</small></div><div class="plimit">${plan.studentLimit ? 'até ' + plan.studentLimit + ' alunos ativos' : 'alunos ilimitados + equipe'}</div></div>`).join('')}
+      </div>
+      <button type="button" class="btn btn-block" onclick="scrollToRegister()">Começar meus 21 dias grátis</button>
+      <p class="already">Já tem conta? <button type="button" onclick="scrollToLogin()">Entrar</button></p>
+      <p class="fine">Catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, anamnese, feedback pós-treino, chat e check-in — liberados já no teste. Pagamento depois do teste, via Pix. No dia 22, sem assinatura, a gestão bloqueia, mas seus dados e alunos ficam guardados e o aluno segue executando o treino que já tem. Seus alunos também podem assinar fichas: Plano do Aluno R$ 29,90/mês ou ficha avulsa R$ 79,90 (você fica com 70% da avulsa).</p>
+    </section>` : ''}
     <div class="card">
       <h3 id="auth-title">Entrar</h3>
       <form id="login-form">
@@ -479,6 +549,9 @@ function renderLogin() {
   $('#login-form').addEventListener('submit', onLogin);
   bindCpfMask($('#reg-cpf'));
   $('#register-form').addEventListener('submit', onRegisterTrainer);
+  captureUtm();
+  trackOncePerSession('page_view');
+  $('#register-form').addEventListener('focusin', () => trackOncePerSession('signup_start'));
 }
 window.setAuthRole = r => { authRole = r; renderLogin(); };
 
@@ -502,7 +575,7 @@ async function onLogin(e) {
 }
 async function onRegisterTrainer(e) {
   e.preventDefault();
-  const body = { name: $('#reg-name').value.trim(), email: $('#reg-email').value.trim(), cpf: $('#reg-cpf').value, password: $('#reg-password').value, gym: $('#reg-gym').value.trim() };
+  const body = { name: $('#reg-name').value.trim(), email: $('#reg-email').value.trim(), cpf: $('#reg-cpf').value, password: $('#reg-password').value, gym: $('#reg-gym').value.trim(), utm: getUtm() };
   const btn = e.target.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
@@ -2427,8 +2500,8 @@ async function renderAssinatura() {
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
   <div class="card transparency">
-    <h3>${icon('gem')} Preço fechado, sem surpresa</h3>
-    <p class="small muted">O valor da tabela é o valor final. Sem taxa de adesão e sem cobrança escondida. Você começa com 21 dias grátis, com tudo liberado. Depois do teste, escolha um plano para continuar: todos têm os mesmos recursos liberados (catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, montador, modelos, chat e check-in). O que muda é o limite de alunos: Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
+    <h3>${icon('gem')} Preço claro, sem surpresa</h3>
+    <p class="small muted">Essencial e Pro têm valor fechado na tabela; Academia é a partir de R$ 99+/mês, conforme o tamanho da equipe. Sem taxa de adesão e sem cobrança escondida. Você começa com 21 dias grátis, com tudo liberado. Depois do teste, escolha um plano para continuar: todos têm os mesmos recursos liberados (catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, montador, modelos, chat e check-in). O que muda é o limite de alunos: Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
   </div>
   ${sub?.blocked ? `<div class="card" style="border-color:#E50914">
     <h3>Seu teste grátis terminou</h3>
@@ -2460,8 +2533,8 @@ async function renderAssinatura() {
     return `<div class="card plan-card ${isCurrent?'current':''}">
       ${isCurrent ? '<span class="badge badge-red">Plano atual</span>' : ''}
       <h3 style="margin-top:8px">${esc(p.name)}</h3>
-      <div class="plan-price">${brl(p.priceCents)}<span>/mês</span></div>
-      <p class="small muted">${p.studentLimit ? 'Até ' + p.studentLimit + ' alunos' : 'Alunos ilimitados'}</p>
+      <div class="plan-price">${esc(planPriceShort(p))}<span>/mês</span></div>
+      <p class="small muted">${p.studentLimit ? 'Até ' + p.studentLimit + ' alunos' : 'Alunos ilimitados'}${p.id === 'academia' ? ' · valor inicial, conforme a equipe' : ''}</p>
       ${(p.features||[]).map(f=>`<div class="feat">${esc(f)}</div>`).join('')}
       ${!isCurrent ? `<div class="btn-row"><button class="btn btn-sm" onclick="requestPlan('${p.id}','${esc(p.name)}',${p.priceCents})">Solicitar liberação</button></div>` : ''}
     </div>`; }).join('')}
@@ -2480,7 +2553,9 @@ async function renderAssinatura() {
 }
 window.requestPlan = function(planId, planName, priceCents) {
   confirmModal('Solicitar liberação do plano ' + planName,
-    `Valor: ${brl(priceCents)}/mês. Após confirmar, pague via Pix e aguarde a liberação pelo dono da plataforma.`,
+    (planId === 'academia'
+      ? 'Valor: a partir de R$ 99+/mês, conforme o tamanho da equipe. Após confirmar, pague via Pix e aguarde a liberação pelo dono da plataforma.'
+      : `Valor: ${brl(priceCents)}/mês. Após confirmar, pague via Pix e aguarde a liberação pelo dono da plataforma.`),
     'Solicitar', async () => {
       try { await apiPost('/subscription/request', { plan: planId }); toast('Solicitação enviada! Pague via Pix e aguarde a liberação.'); route(); }
       catch(e) { handleApiError(e); }
@@ -2688,7 +2763,7 @@ async function renderAcademia() {
   <div class="page-head"><div><h1>Academia</h1><p>Gestão da academia no plano Academia.</p></div></div>
   <div class="card">
     <h3 class="title-ico"><span class="ico-chip tone-neutral" style="width:38px;height:38px;border-radius:12px">${icon('building')}</span>O que é a gestão da academia?</h3>
-    <p class="small muted" style="margin:8px 0">Com o plano <b>Academia (R$ 99/mês)</b>, a academia paga uma assinatura só e o gerente vincula os personais da equipe pelo e-mail de cada um. O gerente acompanha quantos alunos cada personal tem e quanto a equipe já recebeu e ainda tem a receber — e cada personal continua com seu próprio login, vendo só os próprios alunos.</p>
+    <p class="small muted" style="margin:8px 0">Com o plano <b>Academia (a partir de R$ 99+/mês)</b>, a academia paga uma assinatura só e o gerente vincula os personais da equipe pelo e-mail de cada um. O gerente acompanha quantos alunos cada personal tem e quanto a equipe já recebeu e ainda tem a receber — e cada personal continua com seu próprio login, vendo só os próprios alunos.</p>
     <p class="small muted">Você ainda não tem o plano Academia ativo. Ative o plano para vincular sua equipe.</p>
     <div class="btn-row"><a class="btn" href="#/assinatura">Ver plano Academia</a></div>
   </div>`;
