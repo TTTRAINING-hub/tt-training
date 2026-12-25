@@ -54,9 +54,9 @@ const PLANS = {
     id: 'academia',
     name: 'Academia',
     priceCents: 9900,
-    priceLabel: 'R$ 99/mês',
+    priceLabel: 'R$ 99+/mês', // a partir de: priceCents é o valor inicial
     studentLimit: null, // ilimitado
-    description: 'Alunos ilimitados e gestão da equipe. Para academias.',
+    description: 'A partir de R$ 99+/mês, conforme o tamanho da equipe. Alunos ilimitados e gestão da equipe. Para academias.',
     features: [
       'Alunos ilimitados',
       'Tudo do Pro',
