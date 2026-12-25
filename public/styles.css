@@ -396,6 +396,27 @@ input[type=checkbox]{accent-color:var(--red)}
 .role-toggle{display:flex;gap:5px;margin:0 0 14px;padding:5px;background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:16px}
 .role-toggle button{flex:1;padding:11px;border-radius:11px;border:none;background:transparent;color:var(--muted);font-weight:800;font-size:14px;transition:all var(--t-fast)}
 .role-toggle button.active{background:linear-gradient(135deg,#FF2E3E,#B00710);color:#fff;box-shadow:0 6px 16px rgba(229,9,20,.35)}
+/* ---------- oferta pública na landing (rodada 02) ---------- */
+.offer{background:linear-gradient(160deg,rgba(229,9,20,.16),rgba(229,9,20,.04));border:1px solid rgba(255,46,62,.45);border-radius:var(--r-lg);padding:20px 16px;margin:0 0 18px;text-align:center;box-shadow:var(--shadow-sm)}
+.offer h2{font-size:22px;margin:8px 0 6px}
+.offer p{color:var(--muted);font-size:14px}
+.offer .plans{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0 14px}
+.offer .plan{background:var(--surface-2);border:1px solid var(--border);border-radius:14px;padding:12px 4px;color:var(--text);min-width:0}
+.offer .plan .pname{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.offer .plan .pprice{font-size:19px;font-weight:800;margin:4px 0 2px;white-space:nowrap}
+.offer .plan .pprice small{font-size:11px;color:var(--muted);font-weight:600}
+.offer .plan .plimit{font-size:11px;color:var(--muted);line-height:1.35}
+.offer .fine{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.5}
+.offer .already{margin-top:12px;font-size:13px}
+.offer .already button{background:none;border:none;color:var(--red-hi);font-weight:800;font-size:13px;padding:4px}
+@media (max-width:360px){
+  .offer{padding:18px 12px}
+  .offer .plans{gap:6px}
+  .offer .plan{padding:10px 2px}
+  .offer .plan .pname{font-size:10px;letter-spacing:.01em}
+  .offer .plan .pprice{font-size:16px}
+  .offer h2{font-size:20px}
+}
 .auth-divider{text-align:center;color:var(--faint);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:20px 0 2px}
 
 /* ---------- toast / modal ---------- */
