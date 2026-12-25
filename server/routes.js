@@ -40,6 +40,62 @@ const nowIso = () => new Date().toISOString();
 const addDaysIso = (days) => new Date(Date.now() + days * 86400000).toISOString();
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
+// Instrumentação fase 1 (rodada 02): eventos first-party, sem dado pessoal.
+// Nunca gravar nome, e-mail ou CPF em evento — só id interno quando logado,
+// UTM sanitizada, plano e valor quando aplicável. Falha de medição nunca
+// quebra o fluxo principal (try/catch em trackEvent).
+const ANALYTICS_EVENTS = new Set([
+  'page_view', 'cta_trial_click', 'signup_start', 'signup_done',
+  'first_student_created', 'first_workout_created', 'trial_expired',
+  'plan_paid', 'ficha_sold',
+]);
+const PUBLIC_EVENTS = new Set(['page_view', 'cta_trial_click', 'signup_start']);
+function sanitizeUtm(utm) {
+  const clean = (v) => {
+    if (typeof v !== 'string') return null;
+    const out = v.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 80);
+    return out || null;
+  };
+  const u = utm && typeof utm === 'object' ? utm : {};
+  return {
+    source: clean(u.source || u.utm_source),
+    medium: clean(u.medium || u.utm_medium),
+    campaign: clean(u.campaign || u.utm_campaign),
+    content: clean(u.content || u.utm_content),
+  };
+}
+async function trackEvent(eventName, opts = {}) {
+  try {
+    if (!ANALYTICS_EVENTS.has(eventName)) return;
+    const utm = sanitizeUtm(opts.utm);
+    await run(
+      `INSERT INTO analytics_events
+         (event_name, trainer_id, utm_source, utm_medium, utm_campaign, utm_content, plan, amount_cents, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [
+        eventName,
+        opts.trainerId || null,
+        utm.source, utm.medium, utm.campaign, utm.content,
+        opts.plan ? String(opts.plan).slice(0, 40) : null,
+        Number.isFinite(opts.amountCents) ? Math.round(opts.amountCents) : null,
+        nowIso(),
+      ]
+    );
+  } catch (_) { /* medição nunca quebra o app */ }
+}
+async function maybeTrackTrialExpired(trainer) {
+  try {
+    if (!trainer || !trainer.trial_until) return;
+    const ent = getEntitlement(trainer, 0);
+    if (!ent.blocked) return;
+    const existing = await get(
+      "SELECT id FROM analytics_events WHERE event_name = 'trial_expired' AND trainer_id = $1",
+      [trainer.id]
+    );
+    if (!existing) await trackEvent('trial_expired', { trainerId: trainer.id });
+  } catch (_) { /* idem */ }
+}
+
 function bad(res, status, error, message) {
   return res.status(status).json({ error, message });
 }
@@ -313,12 +369,14 @@ router.post('/auth/register-trainer', async (req, res, next) => {
     const isOwner = Number(total.n) === 0; // o primeiro personal vira o dono (Flavio)
     const createdAt = nowIso();
     const trialUntil = addDaysIso(21);
+    const utm = sanitizeUtm(req.body.utm);
     const inserted = await run(
-      `INSERT INTO trainers (name, email, password_hash, gym, is_owner, cpf, plan, trial_until, plan_paid_until, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,'none',$7,NULL,$8) RETURNING id`,
-      [name, email, hashPassword(password), gym || null, isOwner, cpf, trialUntil, createdAt]
+      `INSERT INTO trainers (name, email, password_hash, gym, is_owner, cpf, plan, trial_until, plan_paid_until, utm_source, utm_medium, utm_campaign, utm_content, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,'none',$7,NULL,$8,$9,$10,$11,$12) RETURNING id`,
+      [name, email, hashPassword(password), gym || null, isOwner, cpf, trialUntil, utm.source, utm.medium, utm.campaign, utm.content, createdAt]
     );
     const trainer = await get('SELECT * FROM trainers WHERE id = $1', [inserted.lastID]);
+    await trackEvent('signup_done', { trainerId: trainer.id, utm });
     const token = await createSession('trainer', trainer.id);
     return res.status(201).json({ token, user: trainerPublic(trainer) });
   } catch (err) {
@@ -360,6 +418,7 @@ router.get('/auth/me', requireAuth, async (req, res, next) => {
       const trainer = req.auth.user;
       const active = await countActiveStudents(trainer.id);
       const entitlement = getEntitlement(trainer, active);
+      await maybeTrackTrialExpired(trainer);
       return res.json({ user: trainerPublic(trainer), entitlement });
     }
     const student = req.auth.user;
@@ -509,6 +568,10 @@ router.post('/students', requireAuth, requireTrainer, async (req, res, next) => 
       [trainer.id, name, email, hashPassword(tempPassword), cpf, true, true, nowIso()]
     );
     const student = await get('SELECT * FROM students WHERE id = $1', [inserted.lastID]);
+    const studentCount = await get('SELECT COUNT(*) AS n FROM students WHERE trainer_id = $1', [trainer.id]);
+    if (Number(studentCount.n) === 1) {
+      await trackEvent('first_student_created', { trainerId: trainer.id });
+    }
     // Sem ficha grátis: para receber a primeira ficha, o aluno assina o
     // pacote mensal ou compra a ficha avulsa.
     return res.status(201).json(studentPublic(student));
@@ -767,6 +830,10 @@ router.post('/templates/:id/apply', requireAuth, requireTrainer, async (req, res
       }
       return ids;
     });
+    const workoutCountTpl = await get('SELECT COUNT(*) AS n FROM workouts WHERE trainer_id = $1', [req.auth.userId]);
+    if (Number(workoutCountTpl.n) === workoutIds.length && workoutIds.length > 0) {
+      await trackEvent('first_workout_created', { trainerId: req.auth.userId });
+    }
     return res.status(201).json({
       created: workoutIds.length,
       templateId: tpl.id,
@@ -855,6 +922,10 @@ router.post('/workouts', requireAuth, requireTrainer, async (req, res, next) => 
       }
       return id;
     });
+    const workoutCount = await get('SELECT COUNT(*) AS n FROM workouts WHERE trainer_id = $1', [req.auth.userId]);
+    if (Number(workoutCount.n) === 1) {
+      await trackEvent('first_workout_created', { trainerId: req.auth.userId });
+    }
     const created = await loadWorkoutWithItems(workoutId);
     return res.status(201).json(created);
   } catch (err) {
@@ -2388,6 +2459,42 @@ router.post('/charges/:id/mark-pending', requireAuth, requireTrainer, async (req
 
 // ---------------------------------------------------------------- planos
 
+// POST /api/events {event, utm} — só eventos públicos da landing.
+// Qualquer outro campo enviado é ignorado (sem dado pessoal).
+router.post('/events', async (req, res) => {
+  const { event, utm } = req.body || {};
+  if (!PUBLIC_EVENTS.has(event)) {
+    return bad(res, 400, 'VALIDATION', 'Evento inválido.');
+  }
+  await trackEvent(event, { utm });
+  return res.status(202).json({ ok: true });
+});
+
+// GET /api/owner/metrics — contagem de eventos (total e 7 dias) e cadastros
+// por origem, só para o dono. Sem nome/e-mail/CPF.
+router.get('/owner/metrics', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const rows = await query(
+      'SELECT event_name, utm_source, created_at FROM analytics_events ORDER BY id DESC LIMIT 10000'
+    );
+    const weekAgo = Date.now() - 7 * 86400000;
+    const events = {};
+    const signupBySource = {};
+    for (const r of rows) {
+      const e = events[r.event_name] || (events[r.event_name] = { total: 0, last7d: 0 });
+      e.total += 1;
+      if (new Date(r.created_at).getTime() >= weekAgo) e.last7d += 1;
+      if (r.event_name === 'signup_done') {
+        const src = r.utm_source || 'direto/sem-origem';
+        signupBySource[src] = (signupBySource[src] || 0) + 1;
+      }
+    }
+    return res.json({ events, signupBySource, sampledEvents: rows.length, generatedAt: nowIso() });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // GET /api/plans — público: planos do personal, plano do aluno, ficha
 // avulsa, preços, limites, recursos e taxas por cobrança.
 router.get('/plans', (req, res) => {
@@ -2946,6 +3053,11 @@ router.post('/owner/subscriptions/:id/release', requireAuth, requireOwner, async
         [request.plan, paidUntil, request.trainer_id]
       );
     });
+    await trackEvent('plan_paid', {
+      trainerId: request.trainer_id,
+      plan: request.plan,
+      amountCents: request.amount_cents,
+    });
     return res.json({
       id: request.id,
       status: 'approved',
@@ -3020,6 +3132,13 @@ router.post('/owner/student-requests/:id/release', requireAuth, requireOwner, as
           [decidedAt, request.id]
         );
       }
+    });
+    await trackEvent('ficha_sold', {
+      trainerId: student.trainer_id,
+      plan: request.kind,
+      amountCents: request.kind === 'plano'
+        ? STUDENT_PLAN.priceCents
+        : fichaAvulsaSplit(FICHA_AVULSA.priceCents).platformShareCents,
     });
     return res.json({
       id: request.id,
