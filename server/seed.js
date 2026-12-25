@@ -31,6 +31,23 @@ CREATE TABLE IF NOT EXISTS trainers (
   trial_until ${TS()} NOT NULL,
   plan_paid_until ${TS()},
   gym_manager_id INTEGER REFERENCES trainers(id),
+  utm_source TEXT,
+  utm_medium TEXT,
+  utm_campaign TEXT,
+  utm_content TEXT,
+  created_at ${TS()} NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS analytics_events (
+  id ${ID()},
+  event_name TEXT NOT NULL,
+  trainer_id INTEGER REFERENCES trainers(id),
+  utm_source TEXT,
+  utm_medium TEXT,
+  utm_campaign TEXT,
+  utm_content TEXT,
+  plan TEXT,
+  amount_cents INTEGER,
   created_at ${TS()} NOT NULL
 );
 
@@ -458,6 +475,19 @@ async function seed() {
       await exec(`ALTER TABLE assessments ADD COLUMN ${col} REAL`);
     } catch (_) { /* coluna já existe */ }
   }
+  // Instrumentação fase 1 (rodada 02): UTM de origem no cadastro do personal.
+  // Sem nome/e-mail/CPF em evento; tabela analytics_events criada no DDL acima.
+  for (const col of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content']) {
+    try {
+      await exec(`ALTER TABLE trainers ADD COLUMN ${col} TEXT`);
+    } catch (_) { /* coluna já existe */ }
+  }
+  await exec(
+    'CREATE INDEX IF NOT EXISTS idx_analytics_events_name ON analytics_events (event_name)'
+  );
+  await exec(
+    'CREATE INDEX IF NOT EXISTS idx_analytics_events_created ON analytics_events (created_at)'
+  );
   return seedCatalog();
 }
 
