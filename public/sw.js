@@ -2,12 +2,12 @@
 // Estratégia: o app em si (HTML/JS/CSS) SEMPRE vem da rede quando há internet,
 // para ninguém ficar preso numa versão velha; só imagens e ícones usam cache.
 // API sempre vai à rede (dados frescos), sem cache.
-const CACHE = 'tt-training-v15';
+const CACHE = 'tt-training-v16';
 const ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=15',
-  '/app.js?v=15',
+  '/styles.css?v=16',
+  '/app.js?v=16',
   '/logo.webp',
   '/icon-192.png',
   '/icon-512.png',
