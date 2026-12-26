@@ -663,21 +663,26 @@ async function renderResumo() {
   try { state.subscription = await apiGet('/subscription'); } catch(_) {}
   let fin = null, ownerSubs = null;
   try { fin = await apiGet('/finance'); } catch(_) {}
-  if (state.user.isOwner) { try { ownerSubs = await apiGet('/owner/subscriptions'); } catch(_) {} }
+  // Logout durante os awaits acima zera state.user e já pintou a landing:
+  // sem este retorno, state.user.isOwner quebrava (toast de erro sobre a
+  // landing) e, com guard sozinho, o resumo pintaria por cima dela.
+  if (!state.user) return;
+  if (state.user?.isOwner) { try { ownerSubs = await apiGet('/owner/subscriptions'); } catch(_) {} }
+  if (!state.user) return;
   const plan = (state.subscription && state.subscription.plan) || {};
   const trial = ov.trialDaysLeft ?? state.subscription?.trialDaysLeft;
   /* Lista de atenção: o que precisa de ação hoje, num só lugar. */
   const attention = [];
   if ((ov.overdueCharges ?? 0) > 0) attention.push({ icon:'alert', cls:'red', t:`${ov.overdueCharges} cobrança(s) vencida(s)`, s:'Alguns alunos estão com pagamento atrasado.', href:'#/financeiro' });
-  if (state.user.isOwner && ownerSubs && (ownerSubs.pending||[]).length > 0) attention.push({ icon:'key', cls:'red', t:`${ownerSubs.pending.length} pedido(s) de plano aguardando`, s:'Confirme o Pix e libere o plano.', href:'#/assinaturas' });
+  if (state.user?.isOwner && ownerSubs && (ownerSubs.pending||[]).length > 0) attention.push({ icon:'key', cls:'red', t:`${ownerSubs.pending.length} pedido(s) de plano aguardando`, s:'Confirme o Pix e libere o plano.', href:'#/assinaturas' });
   if (trial != null && trial > 0 && trial <= 5) attention.push({ icon:'clock', cls:'', t:`Seu teste grátis termina em ${trial} dia(s)`, s:'Escolha um plano para não perder o acesso.', href:'#/assinatura' });
   if (ov.studentLimit && (ov.activeStudents ?? 0) >= ov.studentLimit) attention.push({ icon:'users', cls:'', t:'Seu plano atingiu o limite de alunos', s:'Faça upgrade para cadastrar mais alunos.', href:'#/assinatura' });
   if ((ov.activeStudents ?? 0) > 0 && (ov.workoutsThisWeek ?? 0) === 0) attention.push({ icon:'trendingDown', cls:'', t:'Nenhum treino concluído nesta semana', s:'Confira se seus alunos estão treinando.', href:'#/alunos' });
   view().innerHTML = `
   <div class="hero-card">
     <div class="eyebrow">Painel do personal</div>
-    <h1>Olá, ${esc((state.user.name||'personal').split(' ')[0])} 👋</h1>
-    <p>${esc(state.user.gym||'TT Training')}</p>
+    <h1>Olá, ${esc((state.user?.name||'personal').split(' ')[0])} 👋</h1>
+    <p>${esc(state.user?.gym||'TT Training')}</p>
     ${trial != null && trial > 0 ? `<div class="trial-chip">
       <div class="trial-row"><span class="lbl">${icon('gift')} Teste grátis</span><b>${trial} dia(s) restante(s)</b></div>
       <div class="trial-bar"><i style="width:${Math.max(4, Math.min(100, Math.round(trial/21*100)))}%"></i></div>
@@ -691,7 +696,7 @@ async function renderResumo() {
     <a class="quick-card" href="#/dieta"><span class="ico-chip tone-green">${icon('utensils')}</span><span class="q-body"><span class="q-t">Dieta</span><span class="q-s">Planos alimentares e aderência</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
     <a class="quick-card" href="#/financeiro"><span class="ico-chip tone-info">${icon('wallet')}</span><span class="q-body"><span class="q-t">Financeiro</span><span class="q-s">Cobranças e recebimentos</span></span><span class="q-chev">${icon('chevronRight')}</span></a>
   </div>
-  ${state.user.isOwner ? `<a class="quick-card owner" href="#/assinaturas" style="margin-bottom:14px"><span class="ico-chip tone-gold">${icon('crown')}</span><span class="q-body"><span class="q-t">Painel do dono — Assinaturas</span><span class="q-s">Liberar planos após confirmar o Pix</span></span><span class="q-chev">${icon('chevronRight')}</span></a>` : ''}
+  ${state.user?.isOwner ? `<a class="quick-card owner" href="#/assinaturas" style="margin-bottom:14px"><span class="ico-chip tone-gold">${icon('crown')}</span><span class="q-body"><span class="q-t">Painel do dono — Assinaturas</span><span class="q-s">Liberar planos após confirmar o Pix</span></span><span class="q-chev">${icon('chevronRight')}</span></a>` : ''}
   ${attention.length ? `<div class="card"><h3 class="title-ico"><span class="ico-chip tone-gold" style="width:38px;height:38px;border-radius:12px">${icon('eye')}</span>Precisa da sua atenção</h3>
     ${attention.map(a => `<div class="attention-item ${a.cls}" onclick="location.hash='${a.href}'">
       <div class="attention-ico">${icon(a.icon)}</div>
@@ -887,7 +892,7 @@ async function renderAluno(id) {
 }
 window.sellFichaAvulsa = function(id, name) {
   confirmModal('Vender ficha avulsa',
-    `Registrar a venda de uma ficha avulsa (R$ 79,90) para ${name}? O aluno paga via Pix para a plataforma, o dono libera o crédito e você recebe 70% (R$ 55,93).`,
+    `Registrar a venda de uma ficha avulsa (R$ 79,90) para ${name}? O aluno paga via Pix direto para a TT Training (você não coleta esse valor), o dono libera o crédito no mesmo dia útil e você recebe 70% (R$ 55,93) repassados pela plataforma em até 2 dias úteis após a liberação.`,
     'Registrar venda', async () => {
       try { await apiPost(`/trainer/students/${id}/ficha-avulsa`); toast('Venda registrada! Aguardando o Pix e a liberação.'); route(); }
       catch(e) { handleApiError(e); }
@@ -2541,7 +2546,7 @@ async function renderAssinatura() {
   </div>
   <div class="card">
     <h3>${icon('zap')} Ganhe também com o aluno</h3>
-    <p class="small muted">Seu aluno pode assinar o <b>Plano do Aluno (R$ 29,90/mês)</b> direto no app dele: é o pacote mensal de ficha, com 1 ficha nova por mês. Vídeos, dieta e dicas já são livres para ele. E você pode vender <b>ficha avulsa por R$ 79,90</b> na tela de cada aluno — você fica com <b>70% da venda (R$ 55,93)</b> e a TT Training com 30%. Uma ficha no mercado custa cerca de R$ 100, então é fácil de fechar.</p>
+    <p class="small muted">Seu aluno pode assinar o <b>Plano do Aluno (R$ 29,90/mês)</b> direto no app dele: é o pacote mensal de ficha, com 1 ficha nova por mês. Vídeos, dieta e dicas já são livres para ele. E você pode vender <b>ficha avulsa por R$ 79,90</b> na tela de cada aluno — você fica com <b>70% da venda (R$ 55,93)</b> e a TT Training com 30%. Uma ficha no mercado custa cerca de R$ 100, então é fácil de fechar. O aluno paga direto para a TT Training — você não coleta esse valor; na ficha avulsa, seus 70% (R$ 55,93) são repassados pela plataforma em até 2 dias úteis após a liberação. O Plano do Aluno é a mensalidade do app/ficha no sistema e não substitui a sua consultoria, que você continua cobrando do seu jeito.</p>
   </div>
   <div class="card">
     <h3>Como funciona o pagamento</h3>
@@ -2581,7 +2586,7 @@ async function renderAssinaturaAluno() {
   </div>
   ${pending ? `<div class="card" style="border-color:#E50914">
     <h3>Pagamento pendente via Pix</h3>
-    <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Pague via Pix para liberar:</p>
+    <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Pague via Pix direto para a TT Training para liberar. Não pague este valor ao seu personal:</p>
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
@@ -2610,16 +2615,16 @@ async function renderAssinaturaAluno() {
   <div class="card">
     <h3>Como funciona o pagamento</h3>
     <p class="small muted">1. Toque em assinar ou comprar a ficha.<br>
-    2. Pague o valor via Pix (a chave aparece aqui na tela quando o pedido está pendente).<br>
-    3. A plataforma confirma o Pix e libera seu plano ou seu crédito de ficha.</p>
+    2. Pague o valor via Pix direto para a TT Training (a chave aparece aqui na tela quando o pedido está pendente). Não pague este valor ao seu personal.<br>
+    3. A plataforma confirma o Pix e libera seu plano ou seu crédito de ficha no mesmo dia útil.</p>
   </div>`;
 }
 window.requestStudentPlan = function(kind) {
   const isPlano = kind === 'plano';
   confirmModal(isPlano ? 'Assinar o Plano do Aluno' : 'Comprar ficha avulsa',
     isPlano
-      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres. Após confirmar, pague via Pix e aguarde a liberação.'
-      : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Após confirmar, pague via Pix e aguarde a liberação do crédito.',
+      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres. Após confirmar, pague via Pix direto para a TT Training (não pague ao seu personal) e aguarde a liberação no mesmo dia útil.'
+      : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Após confirmar, pague via Pix direto para a TT Training (não pague ao seu personal) e aguarde a liberação do crédito no mesmo dia útil.',
     'Solicitar', async () => {
       try { await apiPost('/student/subscription/request', { kind }); toast('Pedido enviado! Pague via Pix e aguarde a liberação.'); route(); }
       catch(e) { handleApiError(e); }
@@ -2628,10 +2633,11 @@ window.requestStudentPlan = function(kind) {
 
 /* ---------------- ASSINATURAS (dono) ---------------- */
 async function renderAssinaturas() {
-  if (!isTrainer() || !state.user.isOwner) { toast('Acesso restrito ao dono da plataforma.', 'err'); location.hash = '#/resumo'; return; }
+  if (!isTrainer() || !state.user?.isOwner) { toast('Acesso restrito ao dono da plataforma.', 'err'); location.hash = '#/resumo'; return; }
   view().innerHTML = `<h1>Assinaturas</h1><p class="muted">Carregando…</p>`;
   let data = { pending: [], active: [] };
   try { data = await apiGet('/owner/subscriptions'); } catch(e) { handleApiError(e); }
+  if (!state.user) return; // saiu durante a carga: landing já está na tela
   const pending = data.pending || [], active = data.active || [];
   const studentPending = data.studentPending || [], studentActive = data.studentActive || [];
   const fichaSales = data.fichaSales || { sales: [], totals: {}, owedByTrainer: [] };
