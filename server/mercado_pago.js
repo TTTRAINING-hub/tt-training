@@ -156,20 +156,25 @@ function buildCardPayment({ request, payer, externalReference, baseUrl, cardToke
   };
 }
 
-// Assinatura automática mensal no cartão salvo (preapproval sem plano):
-// cadastra uma vez, o Mercado Pago cobra todo mês sozinho.
-function buildPreapproval({ request, payer, externalReference, baseUrl, cardToken }) {
+// Renovação automática OPCIONAL do Plano do Aluno (preapproval sem
+// plano): só nasce com escolha explícita do aluno. A primeira cobrança é
+// no vencimento do mês já pago (startDate) e depois a cada 30 dias. Quem
+// cria/cancela/confere é a rodada da Muse com a chave do cofre (ou o
+// servidor, se o Access Token estiver no Render). Sem link de pagamento.
+function buildPreapproval({ request, payer, externalReference, baseUrl, cardToken, startDate }) {
+  const autoRecurring = {
+    frequency: 30,
+    frequency_type: 'days',
+    transaction_amount: centsToReais(request.amount_cents),
+    currency_id: 'BRL',
+  };
+  if (startDate) autoRecurring.start_date = new Date(startDate).toISOString();
   return {
-    reason: paymentTitle(request).slice(0, 60),
+    reason: 'TT Training — Plano do Aluno (renovação automática)'.slice(0, 60),
     external_reference: externalReference,
     payer_email: payer.email,
     card_token_id: cardToken,
-    auto_recurring: {
-      frequency: 1,
-      frequency_type: 'months',
-      transaction_amount: centsToReais(request.amount_cents),
-      currency_id: 'BRL',
-    },
+    auto_recurring: autoRecurring,
     back_url: `${baseUrl}/#/assinatura`,
     status: 'authorized',
   };
