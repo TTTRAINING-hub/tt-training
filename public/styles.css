@@ -630,6 +630,8 @@ input[type=checkbox]{accent-color:var(--red)}
 .pay-saved{display:flex;gap:10px;align-items:center;padding:12px;border:1px solid var(--border);border-radius:14px;margin-bottom:8px;cursor:pointer}
 .pay-save{display:flex;gap:10px;align-items:flex-start;margin:12px 0;cursor:pointer}
 .pay-save input,.pay-saved input{width:20px;height:20px;flex:none;margin-top:2px}
+.pay-renew-choice{border:1px solid var(--border-strong);border-radius:14px;padding:12px;margin:12px 0}
+.pay-renew-choice .pay-saved{align-items:flex-start}
 
 /* Lembretes, saúde, vídeo próprio e cronômetro (2026-12-27) */
 .reminder-toggle{display:flex;justify-content:space-between;align-items:center;gap:14px;
