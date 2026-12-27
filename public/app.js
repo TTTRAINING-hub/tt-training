@@ -2635,7 +2635,7 @@ async function renderAssinaturaAluno() {
     ${mpEnabled && sub.pendingCheckout && sub.pendingCheckout.checkoutUrl ? `<div class="btn-row"><a class="btn btn-sm" href="${esc(sub.pendingCheckout.checkoutUrl)}">Pagar com Pix ou cartão</a></div>
     <p class="small muted">Você paga na tela segura do Mercado Pago. A confirmação e a liberação acontecem em até cerca de 10 minutos.</p>` : mpEnabled ? `<div class="btn-row"><button class="btn btn-sm" onclick="payStudentWithMercadoPago('${pending.kind}')">Gerar link Pix ou cartão</button></div>
     <p class="small muted">O link de pagamento aparece nesta tela em até cerca de 10 minutos. Atualize a tela depois desse prazo.</p>` : ''}
-    <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>` : ''}
+    <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
