@@ -14,6 +14,10 @@ const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 const app = express();
+// Vídeo próprio do personal vai em base64 dentro do JSON (até 20 MB de
+// arquivo ≈ 27 MB de texto): só essa rota aceita corpo grande. O resto da
+// API continua com o limite de 1 MB de sempre.
+app.use('/api/exercise-videos', express.json({ limit: '30mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // API
@@ -32,6 +36,12 @@ app.use((req, res) => {
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'INVALID_JSON', message: 'O corpo da requisição não é um JSON válido.' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({
+      error: 'FILE_TOO_LARGE',
+      message: 'Arquivo muito grande. O vídeo próprio pode ter até 20 MB. Grave um vídeo mais curto (cerca de 60 segundos) ou diminua a qualidade da câmera.',
+    });
   }
   console.error('[tt-training]', err);
   return res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Erro interno do servidor.' });
