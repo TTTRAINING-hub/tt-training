@@ -2632,8 +2632,9 @@ async function renderAssinaturaAluno() {
   ${pending ? `<div class="card" style="border-color:#E50914">
     <h3>Pagamento pendente</h3>
     <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Não pague este valor ao seu personal.</p>
-    ${mpEnabled ? `<div class="btn-row"><button class="btn btn-sm" onclick="payStudentWithMercadoPago('${pending.kind}')">Pagar com Pix ou cartão</button></div>
-    <p class="small muted">Você paga na tela segura do Mercado Pago e a liberação é automática após a confirmação.</p>
+    ${mpEnabled && sub.pendingCheckout && sub.pendingCheckout.checkoutUrl ? `<div class="btn-row"><a class="btn btn-sm" href="${esc(sub.pendingCheckout.checkoutUrl)}">Pagar com Pix ou cartão</a></div>
+    <p class="small muted">Você paga na tela segura do Mercado Pago. A confirmação e a liberação acontecem em até cerca de 10 minutos.</p>` : mpEnabled ? `<div class="btn-row"><button class="btn btn-sm" onclick="payStudentWithMercadoPago('${pending.kind}')">Gerar link Pix ou cartão</button></div>
+    <p class="small muted">O link de pagamento aparece nesta tela em até cerca de 10 minutos. Atualize a tela depois desse prazo.</p>` : ''}
     <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>` : ''}
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
@@ -2679,6 +2680,7 @@ window.requestStudentPlan = function(kind) {
         if (cfg.mercadoPagoEnabled) {
           const out = await apiPost('/student/subscription/checkout', { kind });
           if (out.checkoutUrl) { location.href = out.checkoutUrl; return; }
+          if (out.checkoutPending) { toast(out.message || 'Pedido criado. O link aparece em até cerca de 10 minutos.'); route(); return; }
         }
         await apiPost('/student/subscription/request', { kind });
         toast('Pedido enviado! Pague via Pix e aguarde a liberação.');
@@ -2691,6 +2693,7 @@ window.payStudentWithMercadoPago = async function(kind) {
   try {
     const out = await apiPost('/student/subscription/checkout', { kind });
     if (out.checkoutUrl) location.href = out.checkoutUrl;
+    else if (out.checkoutPending) { toast(out.message || 'Link em preparação. Volte em até cerca de 10 minutos.'); route(); }
   } catch(e) { handleApiError(e); }
 };
 
@@ -2709,7 +2712,7 @@ async function renderAssinaturas() {
   <div class="page-head"><div><h1>Assinaturas</h1><p>Libere os planos após confirmar o Pix.</p></div></div>
   <h3 style="margin:16px 0 8px">Mercado Pago</h3>
   <div class="card">
-    <div class="kv"><span>Pagamento automático</span><b>${data.mercadoPagoEnabled ? 'Ligado' : 'Desligado — falta colar as chaves secretas no Render'}</b></div>
+    <div class="kv"><span>Pagamento automático</span><b>${data.mercadoPagoEnabled ? 'Ligado' : 'Ligado via Muse, conferência nas rodadas'}</b></div>
     <div class="kv"><span>Pagamentos aprovados</span><b>${mpPayments.totals.approvedCount || 0}</b></div>
     <div class="kv"><span>Valor bruto</span><b>${brl(mpPayments.totals.grossCents || 0)}</b></div>
     <div class="kv"><span>Taxas</span><b>${brl(mpPayments.totals.feeCents || 0)}</b></div>
