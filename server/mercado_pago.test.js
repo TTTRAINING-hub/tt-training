@@ -92,3 +92,15 @@ test('cria preferência pela API com token só no servidor e idempotência', asy
   assert.equal(seen.opts.headers.Authorization, 'Bearer token-de-teste');
   assert.equal(seen.opts.headers['X-Idempotency-Key'], 'tt-student-request-7-abc');
 });
+
+test('monta preferência do plano do personal com valor certo', () => {
+  const pref = mp.buildPreference({
+    request: { id: 9, plan: 'pro', amount_cents: 5900 },
+    trainer: { name: 'Personal Teste', email: 'personal@teste.local' },
+    externalReference: 'tt-trainer-request-9-abc',
+    baseUrl: 'https://tt-training.onrender.com',
+  });
+  assert.equal(pref.items[0].unit_price, 59);
+  assert.match(pref.items[0].title, /Plano Pro do personal/);
+  assert.equal(pref.metadata.kind, 'trainer_pro');
+});
