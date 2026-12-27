@@ -36,6 +36,7 @@ const aiDiet = require('./ai_diet');
 const diet = require('./diet');
 const reminders = require('./reminders');
 const health = require('./health');
+const renewal = require('./renewal');
 
 const router = express.Router();
 
@@ -315,6 +316,8 @@ async function studentFichaStatus(student) {
   return {
     planStatus: ent.status,
     planPaidUntil: ent.planPaidUntil,
+    planGraceUntil: ent.planGraceUntil || null,
+    inGrace: Boolean(ent.inGrace),
     creditsAvailable: credits.length,
     creditsBySource: credits.reduce((acc, c) => {
       acc[c.source] = (acc[c.source] || 0) + 1;
@@ -636,7 +639,12 @@ router.get('/students/:id', requireAuth, async (req, res, next) => {
       return bad(res, 403, 'FORBIDDEN', 'Você não tem acesso a este aluno.');
     }
     const ficha = await studentFichaStatus(student);
-    return res.json({ ...studentPublic(student), ficha });
+    const sub = await latestRenewal(student.id);
+    return res.json({
+      ...studentPublic(student), ficha,
+      renewalMode: renewal.renewalMode(sub),
+      renewal: renewalPublic(sub),
+    });
   } catch (err) {
     return next(err);
   }
@@ -2678,10 +2686,26 @@ async function loadReminderStudents(trainerId, today) {
       dueDate: String(c.due_date).slice(0, 10),
     });
   }
+  const renewalRows = await query(
+    `SELECT * FROM mp_subscriptions
+     WHERE user_type = 'student' AND kind = 'plano'
+       AND user_id IN (SELECT id FROM students WHERE trainer_id = $1)
+     ORDER BY created_at DESC, id DESC`,
+    [trainerId]
+  ).catch(() => []);
+  const renewalByStudent = {};
+  for (const r of renewalRows) {
+    if (!renewalByStudent[r.user_id]) renewalByStudent[r.user_id] = r;
+  }
   return students.map((s) => {
     const lastActivity = [lastSession[s.id], lastCheckin[s.id]]
       .filter(Boolean).sort().pop() || null;
+    const sub = renewalByStudent[s.id] || null;
     return {
+      autoRenewMode: renewal.renewalMode(sub),
+      autoRenewNextCharge: sub && sub.next_charge_at ? spDateStr(sub.next_charge_at) : null,
+      autoRenewLastChargeStatus: sub ? sub.last_charge_status || null : null,
+      planGraceUntil: s.plan_grace_until ? spDateStr(s.plan_grace_until) : null,
       id: s.id,
       name: s.name,
       phone: s.phone || null,
@@ -3576,6 +3600,9 @@ async function processMercadoPagoPayment(payment) {
     const refund = attemptTable === 'trainer_mercado_pago_payments' ? await refundTrainerRequest(attempt.request_id) : await refundStudentRequest(attempt.request_id);
     return { processed: true, status, attemptId: attempt.id, refund };
   }
+  if (status === 'rejected' && attemptTable === 'mercado_pago_payments') {
+    await failRenewalConsentForRequest(attempt.request_id);
+  }
   // pending/in_process/rejected: pedido continua pendente para nova
   // tentativa ou Pix manual. Recusado nunca libera.
   return { processed: true, status, attemptId: attempt.id };
@@ -3615,8 +3642,11 @@ router.get('/student/subscription', requireAuth, async (req, res, next) => {
       `SELECT * FROM mercado_pago_payments
        WHERE request_id = $1 ORDER BY created_at DESC`, [ficha.pendingRequest.id]) : null;
     const savedCards = await savedCardsFor('student', student.id);
+    const renewalSub = await latestRenewal(student.id);
     return res.json({
       ...ficha,
+      renewal: renewalPublic(renewalSub),
+      paymentHistory: await studentPaymentHistory(student.id),
       pendingCheckout: pendingCheckout ? { status: pendingCheckout.status, checkoutUrl: pendingCheckout.checkout_url || null } : null,
       pendingPayment: attemptPublic(pendingCheckout),
       savedCards,
@@ -3966,6 +3996,327 @@ function validatePayBody(body) {
   return null;
 }
 
+// ------------------------------------------------ renovação automática
+// OPCIONAL, só do Plano do Aluno (R$ 29,90 a cada 30 dias), ordem do
+// Flavio em 2026-12-27. O aluno escolhe na hora de pagar com cartão:
+// "Renovar todo mês no meu cartão" ou "Pagar só este mês". Sem escolha
+// explícita, nada renova. A assinatura (preapproval) no Mercado Pago é
+// criada/cancelada/conferida pela rodada da Muse com a chave do cofre
+// (ou pelo servidor, se o Access Token estiver no Render). Sem link de
+// pagamento, sem número completo de cartão no TT: só bandeira, últimos 4
+// dígitos, aceite com data/hora e token temporário até criar a assinatura.
+
+async function latestRenewal(studentId) {
+  return get(
+    `SELECT * FROM mp_subscriptions
+     WHERE user_type = 'student' AND user_id = $1 AND kind = 'plano'
+     ORDER BY created_at DESC, id DESC`,
+    [studentId]
+  );
+}
+
+function renewalPublic(sub) {
+  if (!sub) return { mode: 'manual', status: null };
+  return {
+    mode: renewal.renewalMode(sub),
+    status: sub.status,
+    amountCents: sub.amount_cents,
+    nextChargeAt: sub.next_charge_at || null,
+    consentAt: sub.consent_at || null,
+    cancelledAt: sub.cancelled_at || null,
+    cardBrand: sub.card_brand || null,
+    cardLast4: sub.card_last4 || null,
+    lastChargeStatus: sub.last_charge_status || null,
+    lastChargeAt: sub.last_charge_at || null,
+    retryAttempt: Number(sub.retry_attempt || 0),
+    nextRetryAt: sub.next_retry_at || null,
+    graceUntil: sub.grace_until || null,
+  };
+}
+
+// Histórico de pagamentos do aluno: pagamentos avulsos/manuais + cobranças
+// da renovação automática. Só valor, data e situação — sem dado de cartão
+// além de bandeira/últimos 4 quando houver.
+async function studentPaymentHistory(studentId) {
+  const manual = await query(
+    `SELECT mp.status, mp.amount_cents, mp.method, mp.pay_method,
+            mp.card_brand, mp.card_last4, mp.approved_at, mp.created_at,
+            ssr.kind
+     FROM mercado_pago_payments mp
+     JOIN student_subscription_requests ssr ON ssr.id = mp.request_id
+     WHERE mp.student_id = $1
+       AND mp.status IN ('approved','rejected','refunded','charged_back','cancelled')
+     ORDER BY mp.created_at DESC LIMIT 20`,
+    [studentId]
+  ).catch(() => []);
+  const charges = await query(
+    `SELECT status, amount_cents, debit_date, processed_at, created_at
+     FROM mp_renewal_charges WHERE student_id = $1
+     ORDER BY created_at DESC LIMIT 20`,
+    [studentId]
+  ).catch(() => []);
+  const items = [
+    ...manual.map((m) => ({
+      kind: m.kind,
+      origin: 'manual',
+      status: m.status,
+      amountCents: m.amount_cents,
+      method: m.pay_method || m.method || null,
+      cardBrand: m.card_brand || null,
+      cardLast4: m.card_last4 || null,
+      date: m.approved_at || m.created_at,
+    })),
+    ...charges.map((c) => ({
+      kind: 'plano',
+      origin: 'renovacao_automatica',
+      status: c.status,
+      amountCents: c.amount_cents,
+      method: 'card',
+      cardBrand: null,
+      cardLast4: null,
+      date: c.processed_at || c.debit_date || c.created_at,
+    })),
+  ];
+  items.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  return items.slice(0, 20);
+}
+
+// Registra o aceite explícito. Se já existe renovação ativa, não duplica.
+// requestId liga o aceite ao pagamento do primeiro mês: a assinatura só é
+// criada depois que esse pagamento aprovar. Na reativação (requestId
+// null), a primeira cobrança é no vencimento do plano ou na ativação.
+async function createRenewalConsent({ student, body, requestId }) {
+  const existing = await latestRenewal(student.id);
+  if (existing && renewal.isRenewalActive(existing.status)) return existing;
+  const meta = cleanCardMeta(body || {});
+  const now = nowIso();
+  const externalReference = `tt-student-renewal-${student.id}-${crypto.randomUUID()}`;
+  const inserted = await run(
+    `INSERT INTO mp_subscriptions
+       (user_type, user_id, kind, amount_cents, external_reference, status,
+        card_last4, card_brand, payer_email, card_token, consent_at,
+        request_id, created_at, updated_at)
+     VALUES ('student',$1,'plano',$2,$3,'pending_creation',$4,$5,$6,$7,$8,$9,$10,$11)
+     RETURNING id`,
+    [student.id, renewal.RENEWAL_AMOUNT_CENTS, externalReference,
+     meta.cardLast4, meta.cardBrand, student.email,
+     String((body || {}).renewalCardToken || ''), now,
+     requestId || null, now, now]
+  );
+  return get('SELECT * FROM mp_subscriptions WHERE id = $1', [inserted.lastID]);
+}
+
+// Cria a assinatura no Mercado Pago direto do servidor, quando o Access
+// Token está no Render. Sem token no servidor, quem cria é a rodada da
+// Muse com a chave do cofre — o aceite fica pending_creation até lá.
+async function tryCreateRenewalDirect(sub, req) {
+  if (!sub || sub.status !== 'pending_creation' || !sub.card_token) return sub;
+  if (!mercadoPago.canChargeDirect()) return sub;
+  if (sub.request_id) {
+    const request = await get(
+      'SELECT status FROM student_subscription_requests WHERE id = $1',
+      [sub.request_id]);
+    if (!request || request.status !== 'approved') return sub;
+  }
+  const student = await get('SELECT * FROM students WHERE id = $1', [sub.user_id]);
+  const startDate = renewal.firstChargeAt(student && student.plan_paid_until);
+  try {
+    const preapproval = await mercadoPago.createPreapproval(
+      mercadoPago.buildPreapproval({
+        request: { kind: 'plano', amount_cents: sub.amount_cents },
+        payer: { email: sub.payer_email },
+        externalReference: sub.external_reference,
+        baseUrl: mercadoPago.publicBaseUrl(req),
+        cardToken: sub.card_token,
+        startDate,
+      }),
+      { idempotencyKey: sub.external_reference });
+    await run(
+      `UPDATE mp_subscriptions
+       SET preapproval_id = $1, status = 'active', card_token = NULL,
+           next_charge_at = $2, updated_at = $3
+       WHERE id = $4 AND status = 'pending_creation'`,
+      [preapproval.id ? String(preapproval.id) : null,
+       (preapproval.next_payment_date || startDate.toISOString()),
+       nowIso(), sub.id]);
+  } catch (err) {
+    await run(
+      `UPDATE mp_subscriptions SET last_charge_status = 'creation_failed',
+         updated_at = $1 WHERE id = $2`,
+      [nowIso(), sub.id]).catch(() => null);
+  }
+  return latestRenewal(sub.user_id);
+}
+
+// Pagamento do primeiro mês recusado/falho: o aceite morre junto, sem
+// criar assinatura e sem guardar token.
+async function failRenewalConsentForRequest(requestId) {
+  await run(
+    `UPDATE mp_subscriptions
+     SET status = 'failed', card_token = NULL, updated_at = $1
+     WHERE request_id = $2 AND status = 'pending_creation'`,
+    [nowIso(), requestId]).catch(() => null);
+}
+
+// Cancelamento imediato no TT: vale na hora, o aluno usa até o fim do mês
+// já pago e nenhuma cobrança nova nasce. A rodada confirma o cancelamento
+// no Mercado Pago (ou o servidor cancela direto, se tiver a chave). Se uma
+// cobrança daquele ciclo já tiver sido aprovada antes do cancelamento, o
+// mês pago é respeitado e só não há cobrança seguinte.
+async function cancelRenewal(student) {
+  const sub = await latestRenewal(student.id);
+  if (!sub || !renewal.isRenewalActive(sub.status)) return sub;
+  const now = nowIso();
+  await run(
+    `UPDATE mp_subscriptions
+     SET status = 'cancelled', cancel_requested = 1, cancelled_at = $1,
+         card_token = NULL, updated_at = $2
+     WHERE id = $3`,
+    [now, now, sub.id]);
+  if (sub.preapproval_id && mercadoPago.canChargeDirect()) {
+    try {
+      await mercadoPago.cancelPreapproval(sub.preapproval_id);
+      await run(
+        'UPDATE mp_subscriptions SET cancel_requested = 0, updated_at = $1 WHERE id = $2',
+        [nowIso(), sub.id]);
+    } catch (_) { /* rodada confirma depois */ }
+  }
+  return latestRenewal(student.id);
+}
+
+// Processa uma cobrança da renovação conferida no Mercado Pago pela
+// rodada (ordem assinada). Idempotente por authorized_payment_id: repetir
+// a conferência nunca soma 30 dias duas vezes nem cobra de novo.
+async function processRenewalCharge(cmd) {
+  const ref = String(cmd.externalReference || '');
+  const sub = await get(
+    'SELECT * FROM mp_subscriptions WHERE external_reference = $1', [ref]);
+  if (!sub) return { ok: false, reason: 'unknown_subscription' };
+  const charge = cmd.charge || {};
+  const authorizedId = String(charge.id || '');
+  if (!authorizedId) return { ok: false, reason: 'missing_charge' };
+  const payment = cmd.payment || null;
+  const paymentStatus = payment ? String(payment.status || '') : null;
+  const chargeStatus = String(charge.status || 'scheduled');
+  const now = nowIso();
+  const existing = await get(
+    'SELECT * FROM mp_renewal_charges WHERE authorized_payment_id = $1',
+    [authorizedId]);
+  const amounts = payment ? mercadoPago.paymentAmounts(payment) : {};
+  if (!existing) {
+    await run(
+      `INSERT INTO mp_renewal_charges
+         (subscription_id, student_id, authorized_payment_id, payment_id,
+          status, amount_cents, fee_cents, net_cents, debit_date,
+          retry_attempt, next_retry_at, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [sub.id, sub.user_id, authorizedId,
+       payment && payment.id ? String(payment.id) : null,
+       paymentStatus || chargeStatus, sub.amount_cents,
+       amounts.feeCents != null ? amounts.feeCents : null,
+       amounts.netCents != null ? amounts.netCents : null,
+       charge.debit_date || null, Number(charge.retry_attempt || 0),
+       charge.next_retry_date || null, now, now]);
+  } else {
+    await run(
+      `UPDATE mp_renewal_charges
+       SET payment_id = COALESCE($1, payment_id), status = $2,
+           fee_cents = COALESCE($3, fee_cents),
+           net_cents = COALESCE($4, net_cents),
+           retry_attempt = $5, next_retry_at = $6, updated_at = $7
+       WHERE id = $8`,
+      [payment && payment.id ? String(payment.id) : null,
+       paymentStatus || chargeStatus,
+       amounts.feeCents != null ? amounts.feeCents : null,
+       amounts.netCents != null ? amounts.netCents : null,
+       Number(charge.retry_attempt || 0), charge.next_retry_date || null,
+       now, existing.id]);
+  }
+  const row = await get(
+    'SELECT * FROM mp_renewal_charges WHERE authorized_payment_id = $1',
+    [authorizedId]);
+  const student = await get('SELECT * FROM students WHERE id = $1', [sub.user_id]);
+
+  if (paymentStatus === 'approved') {
+    if (amounts.grossCents != null && amounts.grossCents !== Number(sub.amount_cents)) {
+      return { ok: false, reason: 'amount', externalReference: ref };
+    }
+    if (row.processed_at) {
+      return { ok: true, status: 'approved', alreadyProcessed: true, externalReference: ref };
+    }
+    const extended = renewal.extendedPaidUntil(student && student.plan_paid_until);
+    await withTransaction(async (tx) => {
+      const upd = await tx.run(
+        `UPDATE mp_renewal_charges SET status = 'approved', processed_at = $1,
+           updated_at = $2 WHERE id = $3 AND processed_at IS NULL`,
+        [now, now, row.id]);
+      if (!upd.changes) return;
+      await tx.run(
+        'UPDATE students SET plan_paid_until = $1, plan_grace_until = NULL WHERE id = $2',
+        [extended.toISOString(), sub.user_id]);
+      await tx.run(
+        `UPDATE mp_subscriptions
+         SET last_charge_status = 'approved', last_charge_at = $1,
+             next_charge_at = $2, grace_until = NULL, retry_attempt = 0,
+             next_retry_at = NULL,
+             status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE 'active' END,
+             updated_at = $3
+         WHERE id = $4`,
+        [now, extended.toISOString(), now, sub.id]);
+    });
+    return { ok: true, status: 'approved', externalReference: ref,
+             planPaidUntil: extended.toISOString() };
+  }
+
+  if (['refunded', 'charged_back'].includes(paymentStatus) && row.processed_at) {
+    const reduced = student && student.plan_paid_until
+      ? new Date(new Date(student.plan_paid_until).getTime() - 30 * 86400000)
+      : null;
+    await withTransaction(async (tx) => {
+      await tx.run(
+        `UPDATE mp_renewal_charges SET status = $1, processed_at = NULL,
+           updated_at = $2 WHERE id = $3`,
+        [paymentStatus, now, row.id]);
+      await tx.run(
+        'UPDATE students SET plan_paid_until = $1 WHERE id = $2',
+        [reduced && reduced > new Date() ? reduced.toISOString() : null,
+         sub.user_id]);
+      await tx.run(
+        `UPDATE mp_subscriptions SET last_charge_status = $1, updated_at = $2
+         WHERE id = $3`,
+        [paymentStatus, now, sub.id]);
+    });
+    return { ok: true, status: paymentStatus, refunded: true, externalReference: ref };
+  }
+
+  // Recusada ou em nova tentativa (recycling): o Mercado Pago tenta de
+  // novo sozinho; o aluno ganha 5 dias de graça depois do vencimento.
+  if (chargeStatus === 'recycling' || paymentStatus === 'rejected' ||
+      chargeStatus === 'processed') {
+    const grace = renewal.graceUntil(student && student.plan_paid_until);
+    const pastDue = Boolean(grace && grace <= new Date());
+    await run(
+      'UPDATE students SET plan_grace_until = $1 WHERE id = $2',
+      [grace ? grace.toISOString() : null, sub.user_id]).catch(() => null);
+    await run(
+      `UPDATE mp_subscriptions
+       SET last_charge_status = $1, last_charge_at = $2,
+           retry_attempt = $3, next_retry_at = $4, grace_until = $5,
+           status = CASE WHEN status = 'cancelled' THEN 'cancelled'
+                         WHEN $6 THEN 'past_due' ELSE status END,
+           updated_at = $7
+       WHERE id = $8`,
+      [chargeStatus === 'recycling' ? 'recycling' : 'rejected', now,
+       Number(charge.retry_attempt || 0), charge.next_retry_date || null,
+       grace ? grace.toISOString() : null, pastDue ? 1 : 0, now, sub.id])
+      .catch(() => null);
+    return { ok: true, status: 'rejected', pastDue, externalReference: ref,
+             graceUntil: grace ? grace.toISOString() : null };
+  }
+
+  return { ok: true, status: chargeStatus, externalReference: ref };
+}
+
 // POST /api/subscription/pay — plano do personal dentro do app, sem link.
 router.post('/subscription/pay', requireAuth, requireTrainer, async (req, res, next) => {
   try {
@@ -4005,6 +4356,14 @@ router.post('/student/subscription/pay', requireAuth, async (req, res, next) => 
     if (body.kind !== 'plano' && body.kind !== 'ficha_avulsa') return bad(res, 400, 'VALIDATION', 'Tipo inválido.');
     const invalid = validatePayBody(body);
     if (invalid) return bad(res, 400, 'VALIDATION', invalid);
+    // Renovação automática: só com escolha explícita, só no cartão e só
+    // no Plano do Aluno. Pix continua manual; ficha avulsa é compra única.
+    if (body.autoRenew === true && body.method !== 'card') {
+      return bad(res, 400, 'VALIDATION',
+        'Renovação automática só funciona no cartão. No Pix, você paga todo mês quando quiser.');
+    }
+    const renewalInvalid = renewal.validateAutoRenewChoice(body, body.kind);
+    if (renewalInvalid) return bad(res, 400, 'VALIDATION', renewalInvalid);
     const created = await createStudentRequest(req.auth.user, body.kind);
     const request = created.request;
     if (!request || request.kind !== body.kind) return bad(res, 409, 'PENDING_EXISTS', 'Você já tem outro pedido aguardando pagamento.');
@@ -4012,18 +4371,82 @@ router.post('/student/subscription/pay', requireAuth, async (req, res, next) => 
     const { attempt } = await createTransparentAttempt({
       table: 'mercado_pago_payments', ownerColumn: 'student_id',
       ownerId: req.auth.user.id, request, method: body.method, body, payer });
+    let renewalSub = null;
+    if (body.autoRenew === true) {
+      renewalSub = await createRenewalConsent({
+        student: req.auth.user, body, requestId: request.id });
+    }
     const direct = await chargeTransparentDirect({ table: 'mercado_pago_payments',
       attempt, request, payer, req });
+    if (renewalSub) {
+      const freshRequest = await get(
+        'SELECT status FROM student_subscription_requests WHERE id = $1',
+        [request.id]);
+      if (freshRequest && freshRequest.status === 'approved') {
+        renewalSub = await tryCreateRenewalDirect(renewalSub, req);
+      } else if (direct && !direct.charged) {
+        await failRenewalConsentForRequest(request.id);
+        renewalSub = await latestRenewal(req.auth.user.id);
+      }
+    }
     const fresh = await get('SELECT * FROM mercado_pago_payments WHERE id = $1', [attempt.id]);
     return res.status(202).json({
       request: studentRequestPublic(request),
       payment: attemptPublic(fresh),
+      renewal: renewalPublic(renewalSub || await latestRenewal(req.auth.user.id)),
       savedCards: await savedCardsFor('student', req.auth.user.id),
       message: direct && direct.charged
         ? (body.method === 'pix' ? 'Pix gerado. Pague pelo QR Code ou copia-e-cola aqui na tela.' : 'Pagamento enviado. A confirmação aparece nesta tela.')
         : (body.method === 'pix'
           ? 'Gerando seu Pix aqui dentro do app. Ele aparece nesta tela em até cerca de 10 minutos.'
           : 'Processando seu cartão. A confirmação aparece nesta tela em até cerca de 10 minutos.'),
+    });
+  } catch (err) { return next(err); }
+});
+
+// POST /api/student/subscription/cancel-renewal — botão "Cancelar
+// renovação": cancela na hora, sem falar com ninguém. Usa o plano até o
+// fim do mês já pago; nenhuma cobrança nova depois.
+router.post('/student/subscription/cancel-renewal', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno cancela a própria renovação.');
+    const student = await get('SELECT * FROM students WHERE id = $1', [req.auth.user.id]);
+    const sub = await cancelRenewal(student || req.auth.user);
+    return res.json({
+      renewal: renewalPublic(sub),
+      planPaidUntil: student ? student.plan_paid_until || null : null,
+      message: 'Renovação automática cancelada. Você usa o plano até o fim do mês já pago e não será cobrado de novo.',
+    });
+  } catch (err) { return next(err); }
+});
+
+// POST /api/student/subscription/reactivate-renewal {cardToken, savedCardId,
+// cardBrand, cardLast4} — botão "Voltar a renovar automaticamente": novo
+// aceite explícito, confirmando o código de segurança do cartão salvo.
+router.post('/student/subscription/reactivate-renewal', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno ativa a própria renovação.');
+    if (!req.auth.user.cpf) return bad(res, 403, 'CPF_REQUIRED', 'Complete seu CPF para ativar a renovação automática.');
+    const body = req.body || {};
+    if (!String(body.cardToken || '').trim()) {
+      return bad(res, 400, 'VALIDATION', 'Confirme o código de segurança do cartão para voltar a renovar automaticamente.');
+    }
+    const existing = await latestRenewal(req.auth.user.id);
+    if (existing && renewal.isRenewalActive(existing.status)) {
+      return bad(res, 409, 'RENEWAL_ACTIVE', 'Sua renovação automática já está ativa.');
+    }
+    let sub = await createRenewalConsent({
+      student: req.auth.user,
+      body: { ...body, renewalCardToken: body.cardToken },
+      requestId: null,
+    });
+    sub = await tryCreateRenewalDirect(sub, req);
+    const student = await get('SELECT * FROM students WHERE id = $1', [req.auth.user.id]);
+    const firstCharge = renewal.firstChargeAt(student && student.plan_paid_until);
+    return res.status(202).json({
+      renewal: renewalPublic(sub),
+      nextChargeAt: firstCharge.toISOString(),
+      message: 'Renovação automática ativada: R$ 29,90 a cada 30 dias no seu cartão. Você pode cancelar quando quiser nesta tela.',
     });
   } catch (err) { return next(err); }
 });
@@ -4118,6 +4541,55 @@ router.post('/muse/payments/sync', async (req, res, next) => {
           approved: Boolean(out.approval && out.approval.approved),
           alreadyApproved: Boolean(out.approval && out.approval.alreadyApproved),
           refunded: Boolean(out.refund && out.refund.refunded) });
+      } else if (cmd.type === 'attach_preapproval') {
+        // Assinatura de renovação criada pela rodada no Mercado Pago.
+        const upd = await run(
+          `UPDATE mp_subscriptions
+           SET preapproval_id = $1, status = 'active', card_token = NULL,
+               next_charge_at = COALESCE($2, next_charge_at), updated_at = $3
+           WHERE external_reference = $4 AND status = 'pending_creation'`,
+          [cmd.preapprovalId ? String(cmd.preapprovalId) : null,
+           cmd.nextChargeAt || null, nowIso(),
+           String(cmd.externalReference || '')]);
+        results.push({ type: cmd.type, ok: Boolean(upd.changes),
+          externalReference: cmd.externalReference });
+      } else if (cmd.type === 'fail_renewal_creation') {
+        const upd = await run(
+          `UPDATE mp_subscriptions
+           SET status = 'failed', card_token = NULL,
+               last_charge_status = 'creation_failed', updated_at = $1
+           WHERE external_reference = $2 AND status = 'pending_creation'`,
+          [nowIso(), String(cmd.externalReference || '')]);
+        results.push({ type: cmd.type, ok: Boolean(upd.changes),
+          externalReference: cmd.externalReference });
+      } else if (cmd.type === 'renewal_cancelled') {
+        const upd = await run(
+          `UPDATE mp_subscriptions SET cancel_requested = 0, updated_at = $1
+           WHERE external_reference = $2 AND status = 'cancelled'`,
+          [nowIso(), String(cmd.externalReference || '')]);
+        results.push({ type: cmd.type, ok: Boolean(upd.changes),
+          externalReference: cmd.externalReference });
+      } else if (cmd.type === 'renewal_status') {
+        // Situação da assinatura no MP (ativa/pausada) e próxima cobrança.
+        const mpStatus = String(cmd.preapprovalStatus || '');
+        const upd = await run(
+          `UPDATE mp_subscriptions
+           SET next_charge_at = COALESCE($1, next_charge_at),
+               status = CASE
+                 WHEN status = 'cancelled' THEN 'cancelled'
+                 WHEN $2 = 'paused' THEN 'past_due'
+                 WHEN $2 = 'authorized' AND status IN ('past_due','pending_creation')
+                   THEN 'active'
+                 ELSE status END,
+               updated_at = $3
+           WHERE external_reference = $4`,
+          [cmd.nextChargeAt || null, mpStatus, nowIso(),
+           String(cmd.externalReference || '')]);
+        results.push({ type: cmd.type, ok: Boolean(upd.changes),
+          externalReference: cmd.externalReference });
+      } else if (cmd.type === 'process_renewal') {
+        const out = await processRenewalCharge(cmd);
+        results.push({ type: cmd.type, ...out });
       } else results.push({ type: cmd.type || null, ok: false, reason: 'unknown' });
     }
     const attempts = await query(
@@ -4138,7 +4610,33 @@ router.post('/muse/payments/sync', async (req, res, next) => {
          JOIN subscription_requests sr ON sr.id = mp.request_id
          WHERE sr.status = 'pending' OR mp.status = 'approved'
        ) attempts ORDER BY created_at DESC LIMIT 50`);
-    return res.json({ ok: true, results,
+    // Assinaturas de renovação automática para a rodada criar, cancelar
+    // e conferir no Mercado Pago com a chave do cofre. O token temporário
+    // só sai quando o primeiro mês já aprovou (ou reativação sem pedido).
+    const subscriptionRows = await query(
+      `SELECT sub.*, ssr.status AS request_status, st.plan_paid_until
+       FROM mp_subscriptions sub
+       LEFT JOIN student_subscription_requests ssr ON ssr.id = sub.request_id
+       LEFT JOIN students st ON st.id = sub.user_id
+       WHERE sub.user_type = 'student' AND sub.kind = 'plano'
+         AND (sub.status IN ('pending_creation','active','past_due')
+              OR sub.cancel_requested = 1)
+       ORDER BY sub.created_at DESC LIMIT 50`).catch(() => []);
+    const subscriptions = subscriptionRows.map((s) => ({
+      externalReference: s.external_reference,
+      status: s.status,
+      amountCents: s.amount_cents,
+      payerEmail: s.payer_email || null,
+      preapprovalId: s.preapproval_id || null,
+      cancelRequested: Boolean(Number(s.cancel_requested)),
+      cardToken: s.status === 'pending_creation' &&
+        (!s.request_id || s.request_status === 'approved')
+        ? s.card_token || null : null,
+      firstPaymentApproved: !s.request_id || s.request_status === 'approved',
+      startDate: renewal.firstChargeAt(s.plan_paid_until).toISOString(),
+      nextChargeAt: s.next_charge_at || null,
+    }));
+    return res.json({ ok: true, results, subscriptions,
       attempts: attempts.map(a => ({
         externalReference: a.external_reference, preferenceId: a.preference_id,
         paymentId: a.payment_id, status: a.status, amountCents: a.amount_cents,
