@@ -14,7 +14,7 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test assistant.test.js assistant_llm.test.js mercado_pago.test.js muse_payments.test.js reminders.test.js health.test.js offline.test.js"
+    "test": "node --test assistant.test.js assistant_llm.test.js mercado_pago.test.js muse_payments.test.js reminders.test.js health.test.js offline.test.js renewal.test.js"
   },
   "version": "1.0.0"
 }
