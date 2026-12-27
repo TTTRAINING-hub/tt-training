@@ -935,6 +935,7 @@ async function renderAluno(id) {
   <h3 style="margin:16px 0 8px">Plano e ficha do aluno</h3>
   <div class="card">
     <div class="kv"><span>Plano do Aluno (R$ 29,90/mês)</span><b>${s.planStatus === 'paid' ? 'Ativo até ' + fmtDate(s.planPaidUntil) : 'Sem plano'}</b></div>
+    <div class="kv"><span>Renovação do aluno</span><b>${s.renewalMode === 'automatica' ? 'Automática no cartão' + (s.renewal && s.renewal.nextChargeAt ? ' · próxima em ' + fmtDate(s.renewal.nextChargeAt) : '') : s.renewalMode === 'cancelada' ? 'Cancelada pelo aluno' : 'Manual (paga quando quiser)'}</b></div>
     <div class="kv"><span>Ficha mensal deste ciclo</span><b>${s.ficha && s.ficha.monthlyFichaAvailable ? 'Disponível' : s.planStatus === 'paid' ? 'Já usada' + (s.ficha && s.ficha.monthlyFichaNextAt ? ' · próxima em ' + fmtDate(s.ficha.monthlyFichaNextAt) : '') : '—'}</b></div>
     <div class="kv"><span>Créditos de ficha disponíveis</span><b>${s.ficha ? s.ficha.creditsAvailable : 0}</b></div>
     ${s.ficha && s.ficha.pendingRequest ? `<div class="kv"><span>Pedido aguardando liberação</span><b>${s.ficha.pendingRequest.kind === 'plano' ? 'Plano do Aluno' : 'Ficha avulsa'} · ${brl(s.ficha.pendingRequest.amountCents)}</b></div>` : ''}
@@ -3313,7 +3314,9 @@ window.markCharge = async function(id, action) {
 /* ---------------- PAGAMENTO DENTRO DO APP ----------------
    Igual aos concorrentes: Pix com QR/copia-e-cola na própria tela e
    cartão cadastrado uma vez, salvo para a próxima mensalidade.
-   A pessoa paga quando quiser — NÃO há cobrança automática.
+   Plano do Aluno no cartão: o aluno escolhe renovar todo mês
+   automaticamente (cancela quando quiser) ou pagar só este mês.
+   Pix e planos do personal continuam manuais, sem cobrança automática.
    O número do cartão nunca passa pelo TT: o MercadoPago.js tokeniza. */
 const CARD_BRANDS = ['Visa', 'Mastercard', 'Elo', 'Amex'];
 let mpSdkPromise = null;
@@ -3369,7 +3372,7 @@ function savedCardsHtml(cards) {
   if (!cards || !cards.length) return '';
   return `<div class="card">
     <h3>Cartão salvo</h3>
-    <p class="small muted">Pague a próxima mensalidade quando quiser, só confirmando o código de segurança. Sem cobrança automática.</p>
+    <p class="small muted">Pague a próxima mensalidade quando quiser, só confirmando o código de segurança. Quem escolheu renovação automática é cobrado a cada 30 dias e pode cancelar na aba Assinatura.</p>
     ${cards.map(c => `<div class="kv"><span>${esc(brandLabel(c.brand))} •••• ${esc(c.last4 || '••••')}${c.expMonth ? ` · vence ${String(c.expMonth).padStart(2, '0')}/${c.expYear}` : ''}</span>
       <button class="btn btn-ghost btn-sm" onclick="removeSavedCard('${esc(c.cardId)}')">Remover</button></div>`).join('')}
   </div>`;
@@ -3392,20 +3395,29 @@ window.openPayPanel = async function(target) {
   const publicKey = cfg.mercadoPagoPublicKey || sub.mercadoPagoPublicKey || null;
   window.__payTarget = target;
   window.__paySaved = saved;
+  const isStudentPlan = target.type === 'student' && target.kind === 'plano';
+  window.__payIsStudentPlan = isStudentPlan;
   openModal(`
     <h3>Pagar ${esc(target.label)}</h3>
-    <p class="muted">${brl(target.amountCents)} por 30 dias. Você paga quando quiser, aqui dentro do app. Sem cobrança automática.</p>
+    <p class="muted">${brl(target.amountCents)} por 30 dias. Você paga aqui dentro do app.${isStudentPlan ? ' No cartão, você escolhe se quer renovar todo mês ou pagar só este mês.' : ' Você paga quando quiser, sem cobrança automática.'}</p>
     <div class="pay-tabs" role="tablist">
       <button class="pay-tab on" id="pay-tab-pix" onclick="payTab('pix')">Pix</button>
       <button class="pay-tab" id="pay-tab-card" onclick="payTab('card')">Cartão</button>
     </div>
     <div id="pay-pane-pix">
-      <p class="small muted">Geramos o QR Code e o código copia-e-cola aqui na tela. A liberação é automática após a confirmação.</p>
+      <p class="small muted">Geramos o QR Code e o código copia-e-cola aqui na tela. A liberação é automática após a confirmação.${isStudentPlan ? ' No Pix não há renovação automática: você paga todo mês quando quiser, com lembrete do app.' : ''}</p>
       <div id="pay-pix-result"></div>
       <div class="btn-row"><button class="btn btn-block" id="pay-pix-btn" onclick="payWithPix(this)">Gerar Pix de ${brl(target.amountCents)}</button></div>
     </div>
     <div id="pay-pane-card" class="hidden">
       <p class="small muted">Aceitamos ${CARD_BRANDS.join(', ')} (crédito). Cadastre uma vez e salve para a próxima mensalidade.</p>
+      ${isStudentPlan ? `<div class="pay-renew-choice" id="pay-renew-choice">
+        <p class="small"><b>Como você quer pagar os próximos meses?</b></p>
+        <label class="pay-saved"><input type="radio" name="pay-auto-renew" value="auto">
+          <span><b>Renovar todo mês no meu cartão</b> — a cada 30 dias cobramos ${brl(target.amountCents)} neste cartão. Você pode cancelar quando quiser na aba Assinatura, sem falar com ninguém.</span></label>
+        <label class="pay-saved"><input type="radio" name="pay-auto-renew" value="manual">
+          <span><b>Pagar só este mês</b> — nada é cobrado depois. No mês que vem você paga de novo se quiser, com lembrete do app.</span></label>
+      </div>` : ''}
       ${saved.length ? `<div id="pay-saved-box">
         ${saved.map((c, i) => `<label class="pay-saved"><input type="radio" name="pay-saved-card" value="${esc(c.cardId)}" ${i === 0 ? 'checked' : ''}>
           <span><b>${esc(brandLabel(c.brand))} •••• ${esc(c.last4 || '••••')}</b>${c.expMonth ? ` · vence ${String(c.expMonth).padStart(2, '0')}/${c.expYear}` : ''}</span></label>`).join('')}
@@ -3434,7 +3446,7 @@ window.openPayPanel = async function(target) {
           <select id="pay-card-installments" class="hidden"></select>
           <select id="pay-card-doc-type" class="hidden"></select>
           <label class="pay-save"><input type="checkbox" id="pay-save-card" checked>
-            <span>Salvar este cartão para pagar a próxima mensalidade quando eu quiser. <b>Sem cobrança automática.</b></span></label>
+            <span>Salvar este cartão para pagar a próxima mensalidade quando eu quiser.${isStudentPlan ? ' A cobrança automática só acontece se você escolher "Renovar todo mês" acima.' : ' <b>Sem cobrança automática.</b>'}</span></label>
           <div class="btn-row"><button class="btn btn-block" type="submit" id="pay-card-btn">Pagar ${brl(target.amountCents)} agora</button></div>
           <p class="small muted">Os dados do cartão vão direto para o Mercado Pago, em campos seguros. O TT Training não guarda o número do seu cartão.</p>
         </form>` : `<p class="small"><b>Cartão dentro do app quase pronto.</b></p>
@@ -3480,6 +3492,13 @@ window.payWithPix = async function(btn) {
   }
 };
 let payMp = null;
+// Escolha da renovação no Plano do Aluno: nenhuma opção vem marcada.
+// Retorna 'auto', 'manual' ou null (ainda não escolheu).
+function payRenewChoice() {
+  if (!window.__payIsStudentPlan) return 'manual';
+  const picked = document.querySelector('input[name="pay-auto-renew"]:checked');
+  return picked ? picked.value : null;
+}
 async function initPayCardForm(publicKey, target, saved) {
   try {
     const MercadoPago = await loadMpSdk();
@@ -3521,14 +3540,32 @@ async function initPayCardForm(publicKey, target, saved) {
           btn.disabled = true;
           btn.textContent = 'Processando pagamento…';
           try {
+            const choice = payRenewChoice();
+            if (!choice) throw new Error('Escolha como quer pagar os próximos meses: renovar todo mês no cartão ou pagar só este mês.');
             const data = cardForm.getCardFormData();
             if (!data.token) throw new Error('Confira os dados do cartão e tente de novo.');
+            let renewalCardToken = null;
+            if (choice === 'auto') {
+              // Segundo token, só para a assinatura de renovação. Se não
+              // der para gerar, nada é cobrado e a pessoa escolhe de novo.
+              const renewalToken = await payMp.fields.createCardToken({
+                cardholderName: $('#pay-card-name')?.value || '',
+                identificationType: 'CPF',
+                identificationNumber: ($('#pay-card-doc')?.value || '').replace(/\D/g, ''),
+              }).catch(() => null);
+              if (!renewalToken || !renewalToken.id || renewalToken.id === data.token) {
+                throw new Error('Não consegui ativar a renovação automática com este cartão. Nada foi cobrado. Confira os dados ou escolha "Pagar só este mês".');
+              }
+              renewalCardToken = renewalToken.id;
+            }
             const out = await submitPay({
               method: 'card', cardToken: data.token,
               paymentMethodId: data.paymentMethodId || null,
               issuerId: data.issuerId || null,
               cardBrand: data.paymentMethodId || null,
-              saveCard: Boolean($('#pay-save-card')?.checked),
+              saveCard: Boolean($('#pay-save-card')?.checked) || choice === 'auto',
+              autoRenew: choice === 'auto',
+              renewalCardToken,
             });
             toast(out.message || 'Pagamento enviado!');
             closeModal();
@@ -3554,13 +3591,25 @@ window.payWithSavedCard = async function(btn) {
   btn.disabled = true;
   btn.textContent = 'Processando pagamento…';
   try {
+    const choice = payRenewChoice();
+    if (!choice) throw new Error('Escolha como quer pagar os próximos meses: renovar todo mês no cartão ou pagar só este mês.');
     const token = await payMp.fields.createCardToken({ cardId });
     if (!token || !token.id) throw new Error('Confira o código de segurança e tente de novo.');
+    let renewalCardToken = null;
+    if (choice === 'auto') {
+      const renewalToken = await payMp.fields.createCardToken({ cardId }).catch(() => null);
+      if (!renewalToken || !renewalToken.id || renewalToken.id === token.id) {
+        throw new Error('Não consegui ativar a renovação automática com este cartão. Nada foi cobrado. Confira o código de segurança ou escolha "Pagar só este mês".');
+      }
+      renewalCardToken = renewalToken.id;
+    }
     const saved = (window.__paySaved || []).find(c => String(c.cardId) === String(cardId)) || {};
     const out = await submitPay({
       method: 'card', cardToken: token.id, savedCardId: cardId,
       cardBrand: saved.brand || null, cardLast4: saved.last4 || null,
       saveCard: true,
+      autoRenew: choice === 'auto',
+      renewalCardToken,
     });
     toast(out.message || 'Pagamento enviado!');
     closeModal();
@@ -3650,6 +3699,111 @@ async function renderAssinatura() {
 window.requestPlan = function(planId, planName, priceCents) {
   openPayPanel({ type: 'trainer', plan: planId, label: 'plano ' + planName, amountCents: priceCents });
 };
+/* Renovação automática opcional do Plano do Aluno: status, botão
+   cancelar, botão voltar a renovar e histórico. Cancelar vale na hora e
+   o plano continua até o fim do mês já pago. */
+function renewalCardHtml(sub) {
+  const r = sub.renewal || { mode: 'manual' };
+  const paid = sub.planStatus === 'paid';
+  const cardLabel = r.cardLast4
+    ? `${esc(brandLabel(r.cardBrand))} •••• ${esc(r.cardLast4)}` : null;
+  let body = '';
+  if (r.mode === 'automatica') {
+    const refused = ['recycling', 'rejected'].includes(r.lastChargeStatus);
+    body = `
+      <div class="kv"><span>Renovação automática</span><b>Ativa — ${brl(r.amountCents || 2990)} a cada 30 dias</b></div>
+      ${r.nextChargeAt ? `<div class="kv"><span>Próxima cobrança</span><b>${fmtDate(r.nextChargeAt)}</b></div>` : ''}
+      ${cardLabel ? `<div class="kv"><span>Cartão da renovação</span><b>${cardLabel}</b></div>` : ''}
+      ${r.status === 'pending_creation' ? '<p class="small muted">Estamos ativando sua renovação automática. A confirmação aparece nesta tela em até cerca de 10 minutos.</p>' : ''}
+      ${refused ? `<p class="small"><b>Seu cartão recusou a última cobrança.</b></p>
+        <p class="small muted">Vamos tentar de novo automaticamente${r.nextRetryAt ? ` (próxima tentativa em ${fmtDate(r.nextRetryAt)})` : ''}.${sub.inGrace && sub.planGraceUntil ? ` Sua ficha nova segue liberada na graça até ${fmtDate(sub.planGraceUntil)}.` : ''} Confira o limite do cartão ou pague pelo Pix para não ficar sem ficha nova.</p>` : ''}
+      <p class="small muted">Você pode cancelar quando quiser, sem falar com ninguém. Cancelando, você usa o plano até o fim do mês já pago e não é cobrado de novo.</p>
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="cancelRenewal(this)">Cancelar renovação</button></div>`;
+  } else if (r.mode === 'cancelada') {
+    body = `
+      <div class="kv"><span>Renovação automática</span><b>Cancelada${r.cancelledAt ? ' em ' + fmtDate(r.cancelledAt) : ''}</b></div>
+      <p class="small muted">${paid && sub.planPaidUntil ? `Você usa o plano até ${fmtDate(sub.planPaidUntil)} e não será cobrado de novo. ` : ''}Se mudar de ideia, volte a renovar automaticamente confirmando o código de segurança do cartão salvo.</p>
+      ${reactivateRenewalHtml(sub, 'Voltar a renovar automaticamente')}`;
+  } else {
+    body = `
+      <div class="kv"><span>Renovação automática</span><b>Desligada — você paga todo mês quando quiser</b></div>
+      <p class="small muted">Quer parar de lembrar de pagar? Ative a renovação automática de ${brl(2990)} a cada 30 dias no cartão salvo. Você cancela quando quiser nesta tela.</p>
+      ${reactivateRenewalHtml(sub, 'Ativar renovação automática')}`;
+  }
+  const history = (sub.paymentHistory || []).map((h) => {
+    const statusLabel = h.status === 'approved' ? 'Aprovado'
+      : h.status === 'rejected' ? 'Recusado'
+      : ['refunded', 'charged_back'].includes(h.status) ? 'Estornado'
+      : h.status === 'recycling' ? 'Tentando de novo'
+      : h.status === 'scheduled' ? 'Agendado' : esc(h.status || '');
+    const origin = h.origin === 'renovacao_automatica' ? 'renovação automática'
+      : h.method === 'pix' ? 'Pix' : 'cartão';
+    return `<div class="kv"><span>${fmtDate(h.date)} · ${h.kind === 'plano' ? 'Plano do Aluno' : 'Ficha avulsa'} (${origin})</span><b>${brl(h.amountCents)} · ${statusLabel}</b></div>`;
+  }).join('');
+  return `<div class="card">
+    <h3>Renovação do Plano do Aluno</h3>
+    ${body}
+    ${history ? `<h3 style="margin-top:14px">Histórico de pagamentos</h3>${history}` : ''}
+  </div>`;
+}
+function reactivateRenewalHtml(sub, label) {
+  const saved = sub.savedCards || [];
+  if (!saved.length) {
+    return `<div class="btn-row"><button class="btn btn-sm" onclick="requestStudentPlan('plano')">${label}</button></div>
+      <p class="small muted">Você escolhe a renovação automática na hora de pagar com cartão.</p>`;
+  }
+  const c = saved[0];
+  return `<div id="reactivate-box">
+    <p class="small muted">Cartão salvo: <b>${esc(brandLabel(c.brand))} •••• ${esc(c.last4 || '••••')}</b>. Confirme o código de segurança para ativar:</p>
+    <label for="reactivate-cvv">Código de segurança</label>
+    <div id="reactivate-cvv" class="mp-field"></div>
+    <div class="btn-row"><button class="btn btn-sm" onclick="reactivateRenewal(this, '${esc(c.cardId)}')">${label}</button></div>
+  </div>`;
+}
+async function initReactivateCvv(sub) {
+  const box = document.getElementById('reactivate-cvv');
+  if (!box || !(sub.savedCards || []).length) return;
+  const cfg = await apiGet('/config').catch(() => ({}));
+  const publicKey = cfg.mercadoPagoPublicKey || sub.mercadoPagoPublicKey;
+  if (!publicKey) return;
+  try {
+    const MercadoPago = await loadMpSdk();
+    payMp = new MercadoPago(publicKey, { locale: 'pt-BR' });
+    const cvv = payMp.fields.create('securityCode', { placeholder: 'CVV' });
+    cvv.mount('reactivate-cvv');
+  } catch (_) { /* botão avisa se não der */ }
+}
+window.cancelRenewal = function(btn) {
+  confirmModal('Cancelar renovação automática?',
+    'Você usa o plano até o fim do mês já pago e não será cobrado de novo. Pode voltar a renovar quando quiser nesta tela.',
+    'Sim, cancelar renovação', async () => {
+      btn.disabled = true;
+      try {
+        const out = await apiPost('/student/subscription/cancel-renewal', {});
+        toast(out.message || 'Renovação automática cancelada.');
+        route();
+      } catch (e) { btn.disabled = false; handleApiError(e); }
+    });
+};
+window.reactivateRenewal = async function(btn, cardId) {
+  btn.disabled = true;
+  btn.textContent = 'Ativando…';
+  try {
+    if (!payMp) throw new Error('Aguarde o campo seguro carregar e tente de novo.');
+    const token = await payMp.fields.createCardToken({ cardId });
+    if (!token || !token.id) throw new Error('Confira o código de segurança e tente de novo.');
+    const out = await apiPost('/student/subscription/reactivate-renewal', {
+      cardToken: token.id, savedCardId: cardId,
+    });
+    toast(out.message || 'Renovação automática ativada!');
+    route();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Voltar a renovar automaticamente';
+    handleApiError(e);
+  }
+};
+
 /* ---------------- ASSINATURA DO ALUNO ---------------- */
 async function renderAssinaturaAluno() {
   view().innerHTML = `<h1>Assinatura</h1><p class="muted">Carregando…</p>`;
@@ -3672,7 +3826,7 @@ async function renderAssinaturaAluno() {
   ${paymentReturn === 'pendente' ? '<div class="card"><h3>Pagamento aguardando</h3><p class="small muted">Assim que o Mercado Pago confirmar, seu plano ou sua ficha libera sozinho.</p></div>' : ''}
   ${paymentReturn === 'recusado' ? '<div class="card"><h3>Pagamento não aprovado</h3><p class="small muted">Nada foi liberado. Você pode tentar de novo ou usar o Pix manual.</p></div>' : ''}
   <div class="card">
-    <div class="kv"><span>Plano do Aluno</span><b>${paid ? 'Ativo até ' + fmtDate(sub.planPaidUntil) : 'Sem plano'}</b></div>
+    <div class="kv"><span>Plano do Aluno</span><b>${paid ? 'Ativo até ' + fmtDate(sub.planPaidUntil) : 'Sem plano'}${sub.inGrace && sub.planGraceUntil ? ' · graça até ' + fmtDate(sub.planGraceUntil) : ''}</b></div>
     <div class="kv"><span>Ficha mensal deste ciclo</span><b>${sub.monthlyFichaAvailable ? 'Disponível' : paid ? 'Já usada' + (sub.monthlyFichaNextAt ? ' · próxima em ' + fmtDate(sub.monthlyFichaNextAt) : '') : '—'}</b></div>
     <div class="kv"><span>Créditos de ficha disponíveis</span><b>${sub.creditsAvailable}</b></div>
   </div>
@@ -3690,6 +3844,7 @@ async function renderAssinaturaAluno() {
     <p class="small muted">Depois do pagamento, a liberação é feita pela plataforma.</p>
   </div>` : ''}
   ${savedCardsHtml(sub.savedCards)}
+  ${renewalCardHtml(sub)}
   <div class="grid grid-2">
     <div class="card plan-card ${paid ? 'current' : ''}">
       ${paid ? '<span class="badge badge-red">Plano atual</span>' : ''}
@@ -3711,9 +3866,10 @@ async function renderAssinaturaAluno() {
   <div class="card">
     <h3>Como funciona o pagamento</h3>
     <p class="small muted">1. Toque em assinar ou comprar a ficha.<br>
-    2. Pague aqui dentro do app: Pix com QR Code ou cartão (Visa, Mastercard, Elo, Amex). Você paga a mensalidade quando quiser — sem cobrança automática. Não pague este valor ao seu personal.<br>
+    2. Pague aqui dentro do app: Pix com QR Code ou cartão (Visa, Mastercard, Elo, Amex). No cartão do Plano do Aluno você escolhe: renovar todo mês automaticamente (cancela quando quiser nesta tela) ou pagar só este mês. No Pix, você paga todo mês quando quiser. Não pague este valor ao seu personal.<br>
     3. Após a confirmação, seu plano ou crédito de ficha libera sozinho. Se salvar o cartão, na próxima vez é só confirmar o código de segurança. O Pix manual continua como reserva.</p>
   </div>`;
+  initReactivateCvv(sub);
 }
 window.requestStudentPlan = function(kind) {
   const isPlano = kind === 'plano';
