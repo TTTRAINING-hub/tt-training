@@ -199,17 +199,24 @@ function getEntitlement(trainer, activeStudents = 0) {
 }
 
 // Entitlement do aluno: plano ativo (plan_paid_until no futuro) dá direito
-// à ficha mensal do ciclo. Todo o resto (vídeos, dieta, Assistente TT,
-// chat, check-in) é livre com ou sem plano.
+// à ficha mensal do ciclo. Renovação automática recusada dá 5 dias de
+// graça (plan_grace_until) com a ficha ainda liberada enquanto o Mercado
+// Pago tenta de novo; depois da graça, pausa a ficha nova. Todo o resto
+// (vídeos, dieta, Assistente TT, chat, check-in) é livre com ou sem plano.
 function getStudentEntitlement(student) {
   const now = new Date();
   const paidUntil = student && student.plan_paid_until ? new Date(student.plan_paid_until) : null;
-  const active = Boolean(paidUntil && paidUntil > now);
+  const graceUntil = student && student.plan_grace_until ? new Date(student.plan_grace_until) : null;
+  const inGrace = Boolean(
+    !(paidUntil && paidUntil > now) && graceUntil && graceUntil > now);
+  const active = Boolean((paidUntil && paidUntil > now) || inGrace);
   return {
     status: active ? 'paid' : 'free',
     plan: active ? STUDENT_PLAN.id : 'free',
     planName: active ? STUDENT_PLAN.name : 'Sem plano',
     planPaidUntil: student ? student.plan_paid_until || null : null,
+    planGraceUntil: inGrace ? student.plan_grace_until : null,
+    inGrace,
     features: {
       monthlyFicha: active,
       diet: true,
