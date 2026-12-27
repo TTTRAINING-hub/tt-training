@@ -4,7 +4,9 @@
 // Regras de plano são aplicadas aqui, no servidor, nunca se confia no cliente.
 
 const express = require('express');
+const crypto = require('crypto');
 const { query, get, run, withTransaction } = require('./db');
+const mercadoPago = require('./mercado_pago');
 const {
   requireAuth,
   requireTrainer,
@@ -39,6 +41,22 @@ const toBool = (v) => v === true || v === 1 || v === '1' || v === 't';
 const nowIso = () => new Date().toISOString();
 const addDaysIso = (days) => new Date(Date.now() + days * 86400000).toISOString();
 const todayStr = () => new Date().toISOString().slice(0, 10);
+
+// Prazo do repasse da ficha avulsa: até 2 dias úteis após a liberação
+// (decided_at). Pula sábado/domingo; feriado não entra na conta, então o
+// dono trata a data como teto interno, não promessa de calendário.
+function payoutDueAt(decidedAt) {
+  if (!decidedAt) return null;
+  const d = new Date(decidedAt);
+  if (Number.isNaN(d.getTime())) return null;
+  let left = 2;
+  while (left > 0) {
+    d.setUTCDate(d.getUTCDate() + 1);
+    const dow = d.getUTCDay();
+    if (dow !== 0 && dow !== 6) left -= 1;
+  }
+  return d.toISOString();
+}
 
 // Instrumentação fase 1 (rodada 02): eventos first-party, sem dado pessoal.
 // Nunca gravar nome, e-mail ou CPF em evento — só id interno quando logado,
@@ -353,13 +371,14 @@ const FICHA_REQUIRED_MSG =
 // POST /api/auth/register-trainer
 router.post('/auth/register-trainer', async (req, res, next) => {
   try {
-    const { name, email, password, gym } = req.body || {};
+    const { name, password, gym } = req.body || {};
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
     const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'password', 'cpf']);
     if (erro) return bad(res, 400, 'VALIDATION', erro);
     if (String(password).length < 6) {
       return bad(res, 400, 'VALIDATION', 'A senha deve ter pelo menos 6 caracteres.');
     }
-    const existente = await get('SELECT id FROM trainers WHERE email = $1', [email]);
+    const existente = await get('SELECT id FROM trainers WHERE LOWER(email) = $1', [email]);
     if (existente) {
       return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um personal com este e-mail.');
     }
@@ -387,16 +406,17 @@ router.post('/auth/register-trainer', async (req, res, next) => {
 // POST /api/auth/login — procura em trainers e depois em students.
 router.post('/auth/login', async (req, res, next) => {
   try {
-    const { email, password } = req.body || {};
+    const { password } = req.body || {};
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
     const erro = camposObrigatorios(req.body || {}, ['email', 'password']);
     if (erro) return bad(res, 400, 'VALIDATION', erro);
 
-    const trainer = await get('SELECT * FROM trainers WHERE email = $1', [email]);
+    const trainer = await get('SELECT * FROM trainers WHERE LOWER(email) = $1', [email]);
     if (trainer && verifyPassword(password, trainer.password_hash)) {
       const token = await createSession('trainer', trainer.id);
       return res.json({ token, user: trainerPublic(trainer) });
     }
-    const student = await get('SELECT * FROM students WHERE email = $1', [email]);
+    const student = await get('SELECT * FROM students WHERE LOWER(email) = $1', [email]);
     if (student && verifyPassword(password, student.password_hash)) {
       const token = await createSession('student', student.id);
       return res.json({
@@ -551,12 +571,13 @@ router.get('/trainer/overview', requireAuth, requireTrainer, async (req, res, ne
 // POST /api/students — cria aluno com senha temporária (respeita o limite).
 router.post('/students', requireAuth, requireTrainer, async (req, res, next) => {
   try {
-    const { name, email, tempPassword } = req.body || {};
+    const { name, tempPassword } = req.body || {};
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
     const erro = camposObrigatorios(req.body || {}, ['name', 'email', 'tempPassword', 'cpf']);
     if (erro) return bad(res, 400, 'VALIDATION', erro);
     const trainer = req.auth.user;
     if (!(await checkStudentLimit(res, trainer))) return; // 403 já respondido
-    const existente = await get('SELECT id FROM students WHERE email = $1', [email]);
+    const existente = await get('SELECT id FROM students WHERE LOWER(email) = $1', [email]);
     if (existente) {
       return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um aluno com este e-mail.');
     }
@@ -621,9 +642,10 @@ router.put('/students/:id', requireAuth, requireTrainer, async (req, res, next) 
   try {
     const student = await studentOfTrainer(req.params.id, req.auth.userId);
     if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
-    const { name, email } = req.body || {};
-    if (email && email !== student.email) {
-      const outro = await get('SELECT id FROM students WHERE email = $1', [email]);
+    const { name } = req.body || {};
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
+    if (email && email !== String(student.email).toLowerCase()) {
+      const outro = await get('SELECT id FROM students WHERE LOWER(email) = $1', [email]);
       if (outro) return bad(res, 409, 'EMAIL_IN_USE', 'Já existe um aluno com este e-mail.');
     }
     await run('UPDATE students SET name = $1, email = $2 WHERE id = $3', [
@@ -2536,6 +2558,8 @@ router.get('/config', (req, res) => {
   return res.json({
     pixKey: process.env.OWNER_PIX_KEY || null,
     pixName: process.env.OWNER_PIX_NAME || null,
+    // Só o sim/não: nenhuma chave do Mercado Pago sai do servidor.
+    mercadoPagoEnabled: mercadoPago.isConfigured(),
   });
 });
 
@@ -2615,12 +2639,16 @@ router.post('/subscription/request', requireAuth, requireTrainer, async (req, re
 
 async function createStudentRequest(student, kind) {
   const amountCents = kind === 'plano' ? STUDENT_PLAN.priceCents : FICHA_AVULSA.priceCents;
+  // Um pedido pendente por aluno, de qualquer tipo: a tela do aluno mostra
+  // um único pagamento pendente (chave Pix + valor). Com dois pedidos
+  // (plano + avulsa) o mais antigo ficava invisível para o aluno, que
+  // podia pagar o valor errado ou achar que o pedido sumiu.
   const existing = await get(
-    `SELECT id FROM student_subscription_requests
-     WHERE student_id = $1 AND kind = $2 AND status = 'pending'`,
-    [student.id, kind]
+    `SELECT * FROM student_subscription_requests
+     WHERE student_id = $1 AND status = 'pending' ORDER BY created_at DESC`,
+    [student.id]
   );
-  if (existing) return { conflict: true };
+  if (existing) return { conflict: true, request: existing };
   const inserted = await run(
     `INSERT INTO student_subscription_requests
        (student_id, trainer_id, kind, amount_cents, status, created_at, decided_at)
@@ -2661,6 +2689,212 @@ function studentRequestPublic(r) {
   };
 }
 
+// Aprova um pedido do aluno uma única vez, venha a confirmação do dono
+// (Pix manual) ou do Mercado Pago (webhook consultado na API). A troca
+// pending -> approved é condicional: aviso repetido não soma 30 dias nem
+// credita ficha de novo.
+async function approveStudentRequest(requestId) {
+  const decidedAt = nowIso();
+  let result = null;
+  await withTransaction(async (tx) => {
+    const request = await tx.get(
+      'SELECT * FROM student_subscription_requests WHERE id = $1',
+      [requestId]
+    );
+    if (!request) {
+      result = { found: false };
+      return;
+    }
+    if (request.status === 'approved') {
+      result = { found: true, alreadyApproved: true, request };
+      return;
+    }
+    if (request.status !== 'pending') {
+      result = { found: true, conflict: true, request };
+      return;
+    }
+    const updated = await tx.run(
+      "UPDATE student_subscription_requests SET status = 'approved', decided_at = $1 WHERE id = $2 AND status = 'pending'",
+      [decidedAt, request.id]
+    );
+    if (!updated.changes) {
+      result = { found: true, alreadyApproved: true, request };
+      return;
+    }
+    const student = await tx.get('SELECT * FROM students WHERE id = $1', [request.student_id]);
+    let planPaidUntil = student ? student.plan_paid_until || null : null;
+    if (request.kind === 'plano') {
+      const base =
+        student && student.plan_paid_until && new Date(student.plan_paid_until) > new Date()
+          ? new Date(student.plan_paid_until).getTime()
+          : Date.now();
+      planPaidUntil = new Date(base + 30 * 86400000).toISOString();
+      await tx.run('UPDATE students SET plan_paid_until = $1 WHERE id = $2', [
+        planPaidUntil,
+        request.student_id,
+      ]);
+    } else {
+      await tx.run(
+        `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at, request_id)
+         VALUES ($1,$2,'avulsa','available',$3,$4)`,
+        [request.student_id, request.trainer_id, decidedAt, request.id]
+      );
+      await tx.run(
+        "UPDATE ficha_sales SET status = 'approved', decided_at = $1 WHERE request_id = $2",
+        [decidedAt, request.id]
+      );
+    }
+    result = {
+      found: true,
+      approved: true,
+      request: { ...request, status: 'approved', decided_at: decidedAt },
+      student,
+      planPaidUntil,
+      decidedAt,
+    };
+  });
+  if (result && result.approved) {
+    await trackEvent('ficha_sold', {
+      trainerId: result.request.trainer_id,
+      plan: result.request.kind,
+      amountCents: result.request.kind === 'plano'
+        ? STUDENT_PLAN.priceCents
+        : fichaAvulsaSplit(FICHA_AVULSA.priceCents).platformShareCents,
+    });
+  }
+  return result;
+}
+
+// Estorno/contestação depois da aprovação: tira o benefício daquele pedido.
+// Plano perde 30 dias; ficha ainda disponível é retirada. Se a ficha já foi
+// usada, a venda fica marcada como estornada para o dono tratar o repasse.
+async function refundStudentRequest(requestId) {
+  const decidedAt = nowIso();
+  let result = null;
+  await withTransaction(async (tx) => {
+    const request = await tx.get(
+      'SELECT * FROM student_subscription_requests WHERE id = $1',
+      [requestId]
+    );
+    if (!request) {
+      result = { found: false };
+      return;
+    }
+    if (request.status === 'refunded') {
+      result = { found: true, alreadyRefunded: true, request };
+      return;
+    }
+    if (request.status !== 'approved') {
+      result = { found: true, conflict: true, request };
+      return;
+    }
+    const updated = await tx.run(
+      "UPDATE student_subscription_requests SET status = 'refunded', decided_at = $1 WHERE id = $2 AND status = 'approved'",
+      [decidedAt, request.id]
+    );
+    if (!updated.changes) {
+      result = { found: true, alreadyRefunded: true, request };
+      return;
+    }
+    if (request.kind === 'plano') {
+      const student = await tx.get('SELECT * FROM students WHERE id = $1', [request.student_id]);
+      if (student && student.plan_paid_until) {
+        const reduced = new Date(student.plan_paid_until).getTime() - 30 * 86400000;
+        const planPaidUntil = reduced > Date.now() ? new Date(reduced).toISOString() : null;
+        await tx.run('UPDATE students SET plan_paid_until = $1 WHERE id = $2', [
+          planPaidUntil,
+          request.student_id,
+        ]);
+      }
+    } else {
+      await tx.run(
+        "UPDATE ficha_credits SET status = 'revoked' WHERE request_id = $1 AND status = 'available'",
+        [request.id]
+      );
+      await tx.run(
+        "UPDATE ficha_sales SET status = 'refunded', decided_at = $1 WHERE request_id = $2",
+        [decidedAt, request.id]
+      );
+    }
+    result = { found: true, refunded: true, request, decidedAt };
+  });
+  return result;
+}
+
+// Processa um pagamento já consultado na API do Mercado Pago. Nunca confia
+// no corpo do webhook nem no retorno do navegador: valor, moeda e pedido
+// precisam bater com a tentativa guardada no banco.
+async function processMercadoPagoPayment(payment) {
+  if (!payment || !payment.id || !payment.external_reference) {
+    return { ignored: true, reason: 'missing_reference' };
+  }
+  const attempt = await get(
+    'SELECT * FROM mercado_pago_payments WHERE external_reference = $1',
+    [String(payment.external_reference)]
+  );
+  if (!attempt) return { ignored: true, reason: 'unknown_reference' };
+  const amounts = mercadoPago.paymentAmounts(payment);
+  const status = String(payment.status || 'unknown');
+  const now = nowIso();
+  await run(
+    `UPDATE mercado_pago_payments
+     SET payment_id = $1, status = $2, fee_cents = $3, net_cents = $4,
+         method = $5, updated_at = $6,
+         approved_at = CASE WHEN $7 = 'approved' AND approved_at IS NULL THEN $8 ELSE approved_at END
+     WHERE id = $9`,
+    [
+      String(payment.id),
+      status,
+      amounts.feeCents,
+      amounts.netCents,
+      mercadoPago.paymentMethod(payment),
+      now,
+      status,
+      now,
+      attempt.id,
+    ]
+  );
+  if (payment.currency_id && payment.currency_id !== 'BRL') {
+    return { ignored: true, reason: 'currency', attemptId: attempt.id };
+  }
+  if (amounts.grossCents !== Number(attempt.amount_cents)) {
+    return { ignored: true, reason: 'amount', attemptId: attempt.id };
+  }
+  if (status === 'approved') {
+    const approval = await approveStudentRequest(attempt.request_id);
+    return { processed: true, status, attemptId: attempt.id, approval };
+  }
+  if (['refunded', 'charged_back', 'cancelled'].includes(status)) {
+    const refund = await refundStudentRequest(attempt.request_id);
+    return { processed: true, status, attemptId: attempt.id, refund };
+  }
+  // pending/in_process/rejected: pedido continua pendente para nova
+  // tentativa ou Pix manual. Recusado nunca libera.
+  return { processed: true, status, attemptId: attempt.id };
+}
+
+// Reconciliação ao voltar do checkout: se o webhook atrasar (Render
+// dormindo), o TT consulta os pagamentos conhecidos do aluno na API.
+async function reconcileStudentMercadoPago(studentId) {
+  if (!mercadoPago.isConfigured()) return { checked: 0 };
+  const attempts = await query(
+    `SELECT * FROM mercado_pago_payments
+     WHERE student_id = $1 AND payment_id IS NOT NULL
+       AND status IN ('created','pending','in_process','approved')
+     ORDER BY created_at DESC LIMIT 5`,
+    [studentId]
+  );
+  let checked = 0;
+  for (const attempt of attempts) {
+    try {
+      const payment = await mercadoPago.getPayment(attempt.payment_id);
+      await processMercadoPagoPayment(payment);
+      checked += 1;
+    } catch (_) { /* webhook continua sendo a fonte principal */ }
+  }
+  return { checked };
+}
+
 // GET /api/student/subscription — situação do plano e das fichas do aluno.
 router.get('/student/subscription', requireAuth, async (req, res, next) => {
   try {
@@ -2671,6 +2905,7 @@ router.get('/student/subscription', requireAuth, async (req, res, next) => {
     const ficha = await studentFichaStatus(student);
     return res.json({
       ...ficha,
+      mercadoPagoEnabled: mercadoPago.isConfigured(),
       studentPlan: {
         priceCents: STUDENT_PLAN.priceCents,
         priceLabel: STUDENT_PLAN.priceLabel,
@@ -2709,6 +2944,157 @@ router.post('/student/subscription/request', requireAuth, async (req, res, next)
   }
 });
 
+// POST /api/student/subscription/checkout {kind} — cria/reaproveita o
+// pedido pendente e abre o Checkout Pro (Pix ou cartão na tela segura do
+// Mercado Pago). Sem chave configurada, responde 503 e o Pix manual segue.
+router.post('/student/subscription/checkout', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno paga a própria assinatura.');
+    }
+    if (!req.auth.user.cpf) {
+      return bad(res, 403, 'CPF_REQUIRED', 'Complete seu CPF para assinar ou comprar ficha. Usamos o CPF só para identificar sua conta (uma conta por CPF).');
+    }
+    const kind = (req.body || {}).kind;
+    if (kind !== 'plano' && kind !== 'ficha_avulsa') {
+      return bad(res, 400, 'VALIDATION', 'Tipo inválido. Use "plano" ou "ficha_avulsa".');
+    }
+    if (!mercadoPago.isConfigured()) {
+      return bad(res, 503, 'MP_NOT_CONFIGURED', 'Pagamento automático ainda não foi ligado. Use o Pix manual nesta tela.');
+    }
+    const created = await createStudentRequest(req.auth.user, kind);
+    const request = created.request;
+    if (!request || request.kind !== kind) {
+      return bad(res, 409, 'PENDING_EXISTS', 'Você já tem outro pedido aguardando pagamento.');
+    }
+    const reusable = await get(
+      `SELECT * FROM mercado_pago_payments
+       WHERE request_id = $1 AND status IN ('created','pending','in_process')
+         AND checkout_url IS NOT NULL
+       ORDER BY created_at DESC`,
+      [request.id]
+    );
+    if (reusable) {
+      return res.json({
+        request: studentRequestPublic(request),
+        checkoutUrl: reusable.checkout_url,
+        provider: 'mercado_pago',
+      });
+    }
+    const externalReference = `tt-student-request-${request.id}-${crypto.randomUUID()}`;
+    const now = nowIso();
+    const inserted = await run(
+      `INSERT INTO mercado_pago_payments
+         (request_id, student_id, external_reference, status, amount_cents, created_at, updated_at)
+       VALUES ($1,$2,$3,'created',$4,$5,$6) RETURNING id`,
+      [request.id, req.auth.user.id, externalReference, request.amount_cents, now, now]
+    );
+    let preference;
+    try {
+      preference = await mercadoPago.createPreference({
+        request,
+        student: req.auth.user,
+        externalReference,
+        baseUrl: mercadoPago.publicBaseUrl(req),
+      });
+    } catch (err) {
+      await run(
+        "UPDATE mercado_pago_payments SET status = 'failed', updated_at = $1 WHERE id = $2",
+        [nowIso(), inserted.lastID]
+      );
+      return bad(res, 502, 'MP_API_ERROR', 'Não consegui abrir o pagamento agora. Tente de novo ou use o Pix manual.');
+    }
+    const checkoutUrl = preference.init_point || preference.sandbox_init_point || null;
+    if (!checkoutUrl) {
+      await run(
+        "UPDATE mercado_pago_payments SET status = 'failed', updated_at = $1 WHERE id = $2",
+        [nowIso(), inserted.lastID]
+      );
+      return bad(res, 502, 'MP_API_ERROR', 'O Mercado Pago não devolveu o link de pagamento. Use o Pix manual.');
+    }
+    await run(
+      `UPDATE mercado_pago_payments
+       SET preference_id = $1, checkout_url = $2, updated_at = $3 WHERE id = $4`,
+      [preference.id ? String(preference.id) : null, checkoutUrl, nowIso(), inserted.lastID]
+    );
+    return res.status(201).json({
+      request: studentRequestPublic(request),
+      checkoutUrl,
+      provider: 'mercado_pago',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/student/subscription/payment-status — ao voltar do Mercado
+// Pago, confere na API (não confia no retorno) e devolve a situação atual.
+router.post('/student/subscription/payment-status', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno vê o próprio pagamento.');
+    }
+    await reconcileStudentMercadoPago(req.auth.user.id);
+    const student = await get('SELECT * FROM students WHERE id = $1', [req.auth.user.id]);
+    const ficha = await studentFichaStatus(student || req.auth.user);
+    const lastPayment = await get(
+      `SELECT status, method, amount_cents, fee_cents, net_cents, approved_at
+       FROM mercado_pago_payments WHERE student_id = $1 ORDER BY created_at DESC`,
+      [req.auth.user.id]
+    );
+    return res.json({
+      ...ficha,
+      mercadoPagoEnabled: mercadoPago.isConfigured(),
+      lastPayment: lastPayment
+        ? {
+            status: lastPayment.status,
+            method: lastPayment.method,
+            amountCents: lastPayment.amount_cents,
+            feeCents: lastPayment.fee_cents,
+            netCents: lastPayment.net_cents,
+            approvedAt: lastPayment.approved_at,
+          }
+        : null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/webhooks/mercado-pago — aviso assinado do Mercado Pago.
+// Valida a assinatura, consulta o pagamento na API e só então libera.
+router.post('/webhooks/mercado-pago', async (req, res, next) => {
+  try {
+    if (!mercadoPago.isConfigured()) {
+      return bad(res, 503, 'MP_NOT_CONFIGURED', 'Pagamento automático não configurado.');
+    }
+    const dataId = (req.query && (req.query['data.id'] || req.query.data_id))
+      || (req.body && req.body.data && req.body.data.id)
+      || null;
+    const type = (req.body && (req.body.type || req.body.topic))
+      || (req.query && (req.query.type || req.query.topic))
+      || null;
+    if (!dataId) return res.status(200).json({ ok: true, ignored: true });
+    const valid = mercadoPago.verifyWebhookSignature({
+      signature: req.headers['x-signature'],
+      requestId: req.headers['x-request-id'],
+      dataId: String(dataId),
+      secret: mercadoPago.webhookSecret(),
+    });
+    if (!valid) {
+      return bad(res, 401, 'INVALID_SIGNATURE', 'Assinatura do aviso inválida.');
+    }
+    if (type && type !== 'payment') {
+      return res.status(200).json({ ok: true, ignored: true });
+    }
+    const payment = await mercadoPago.getPayment(dataId);
+    const result = await processMercadoPagoPayment(payment);
+    return res.status(200).json({ ok: true, ...result, approval: undefined, refund: undefined });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // POST /api/trainer/students/:id/ficha-avulsa — o personal registra a venda
 // da ficha avulsa para o aluno dele. O crédito só entra quando o dono
 // confirmar o Pix e liberar no painel (divisão 70/30 registrada na venda).
@@ -2738,7 +3124,8 @@ router.post('/trainer/students/:id/ficha-avulsa', requireAuth, requireTrainer, a
 });
 
 // GET /api/trainer/ficha-sales — vendas de ficha avulsa do personal e quanto
-// ele tem a receber (70% das vendas liberadas).
+// ele tem a receber (70% das vendas liberadas ainda sem baixa de repasse;
+// payout_at marca o que já foi repassado, em até 2 dias úteis da liberação).
 router.get('/trainer/ficha-sales', requireAuth, requireTrainer, async (req, res, next) => {
   try {
     const rows = await query(
@@ -2748,6 +3135,8 @@ router.get('/trainer/ficha-sales', requireAuth, requireTrainer, async (req, res,
       [req.auth.userId]
     );
     const approved = rows.filter((r) => r.status === 'approved');
+    const unpaid = approved.filter((r) => !r.payout_at);
+    const paidOut = approved.filter((r) => r.payout_at);
     return res.json({
       sales: rows.map((r) => ({
         id: r.id,
@@ -2759,10 +3148,14 @@ router.get('/trainer/ficha-sales', requireAuth, requireTrainer, async (req, res,
         status: r.status,
         createdAt: r.created_at,
         decidedAt: r.decided_at,
+        payoutAt: r.payout_at || null,
+        payoutDueAt: r.status === 'approved' && !r.payout_at ? payoutDueAt(r.decided_at) : null,
       })),
       totals: {
         approvedCount: approved.length,
-        trainerShareCents: approved.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
+        // A receber: só o que ainda não teve baixa de repasse.
+        trainerShareCents: unpaid.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
+        paidOutCents: paidOut.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
         pendingCount: rows.filter((r) => r.status === 'pending').length,
       },
     });
@@ -2967,8 +3360,12 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
        ORDER BY fs.created_at DESC`
     );
     const approvedSales = saleRows.filter((r) => r.status === 'approved');
+    // A repassar = liberada e ainda sem baixa (payout_at). Sem isso, o
+    // painel seguia cobrando o mesmo repasse depois de pago.
+    const unpaidSales = approvedSales.filter((r) => !r.payout_at);
+    const paidOutSales = approvedSales.filter((r) => r.payout_at);
     const owedByTrainer = {};
-    for (const r of approvedSales) {
+    for (const r of unpaidSales) {
       const key = r.trainer_id;
       if (!owedByTrainer[key]) {
         owedByTrainer[key] = {
@@ -2984,7 +3381,37 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
       owedByTrainer[key].platformShareCents += Number(r.platform_share_cents);
     }
 
+    const mercadoPagoRows = await query(
+      `SELECT mp.*, s.name AS student_name, ssr.kind AS kind
+       FROM mercado_pago_payments mp
+       JOIN students s ON s.id = mp.student_id
+       JOIN student_subscription_requests ssr ON ssr.id = mp.request_id
+       ORDER BY mp.created_at DESC LIMIT 50`
+    );
+    const mercadoPagoApproved = mercadoPagoRows.filter((r) => r.status === 'approved');
+
     return res.json({
+      mercadoPagoEnabled: mercadoPago.isConfigured(),
+      mercadoPagoPayments: {
+        payments: mercadoPagoRows.map((r) => ({
+          id: r.id,
+          studentName: r.student_name,
+          kind: r.kind,
+          status: r.status,
+          method: r.method,
+          amountCents: r.amount_cents,
+          feeCents: r.fee_cents,
+          netCents: r.net_cents,
+          createdAt: r.created_at,
+          approvedAt: r.approved_at,
+        })),
+        totals: {
+          approvedCount: mercadoPagoApproved.length,
+          grossCents: mercadoPagoApproved.reduce((a, r) => a + Number(r.amount_cents || 0), 0),
+          feeCents: mercadoPagoApproved.reduce((a, r) => a + Number(r.fee_cents || 0), 0),
+          netCents: mercadoPagoApproved.reduce((a, r) => a + Number(r.net_cents || 0), 0),
+        },
+      },
       pending: pendingRows.map((r) => ({
         id: r.id,
         trainerName: r.trainer_name,
@@ -3017,11 +3444,15 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
           status: r.status,
           createdAt: r.created_at,
           decidedAt: r.decided_at,
+          payoutAt: r.payout_at || null,
+          payoutDueAt: r.status === 'approved' && !r.payout_at ? payoutDueAt(r.decided_at) : null,
         })),
         totals: {
           approvedCount: approvedSales.length,
           grossCents: approvedSales.reduce((a, r) => a + Number(r.amount_cents), 0),
-          trainerShareCents: approvedSales.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
+          // A repassar (sem baixa) x já repassado: nunca somar os dois.
+          trainerShareCents: unpaidSales.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
+          paidOutCents: paidOutSales.reduce((a, r) => a + Number(r.trainer_share_cents), 0),
           platformShareCents: approvedSales.reduce((a, r) => a + Number(r.platform_share_cents), 0),
           pendingCount: saleRows.filter((r) => r.status === 'pending').length,
         },
@@ -3094,59 +3525,18 @@ router.post('/owner/subscriptions/:id/reject', requireAuth, requireOwner, async 
 // extra e marca a venda como aprovada (divisão 70/30 registrada).
 router.post('/owner/student-requests/:id/release', requireAuth, requireOwner, async (req, res, next) => {
   try {
-    const request = await get(
-      'SELECT * FROM student_subscription_requests WHERE id = $1',
-      [req.params.id]
-    );
-    if (!request) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
-    if (request.status !== 'pending') {
+    const result = await approveStudentRequest(req.params.id);
+    if (!result.found) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
+    if (!result.approved) {
       return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
     }
-    const student = await get('SELECT * FROM students WHERE id = $1', [request.student_id]);
-    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
-    const decidedAt = nowIso();
-    let planPaidUntil = student.plan_paid_until || null;
-    await withTransaction(async (tx) => {
-      await tx.run(
-        "UPDATE student_subscription_requests SET status = 'approved', decided_at = $1 WHERE id = $2",
-        [decidedAt, request.id]
-      );
-      if (request.kind === 'plano') {
-        const base =
-          student.plan_paid_until && new Date(student.plan_paid_until) > new Date()
-            ? new Date(student.plan_paid_until).getTime()
-            : Date.now();
-        planPaidUntil = new Date(base + 30 * 86400000).toISOString();
-        await tx.run('UPDATE students SET plan_paid_until = $1 WHERE id = $2', [
-          planPaidUntil,
-          student.id,
-        ]);
-      } else {
-        await tx.run(
-          `INSERT INTO ficha_credits (student_id, trainer_id, source, status, created_at)
-           VALUES ($1,$2,'avulsa','available',$3)`,
-          [student.id, student.trainer_id, decidedAt]
-        );
-        await tx.run(
-          "UPDATE ficha_sales SET status = 'approved', decided_at = $1 WHERE request_id = $2",
-          [decidedAt, request.id]
-        );
-      }
-    });
-    await trackEvent('ficha_sold', {
-      trainerId: student.trainer_id,
-      plan: request.kind,
-      amountCents: request.kind === 'plano'
-        ? STUDENT_PLAN.priceCents
-        : fichaAvulsaSplit(FICHA_AVULSA.priceCents).platformShareCents,
-    });
     return res.json({
-      id: request.id,
+      id: result.request.id,
       status: 'approved',
-      kind: request.kind,
-      studentId: student.id,
-      planPaidUntil,
-      decidedAt,
+      kind: result.request.kind,
+      studentId: result.request.student_id,
+      planPaidUntil: result.planPaidUntil,
+      decidedAt: result.decidedAt,
     });
   } catch (err) {
     return next(err);
@@ -3176,6 +3566,48 @@ router.post('/owner/student-requests/:id/reject', requireAuth, requireOwner, asy
       );
     });
     return res.json({ id: request.id, status: 'rejected', kind: request.kind, decidedAt });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/owner/ficha-sales/:id/mark-paid-out — baixa do repasse: o dono
+// confirma que já enviou os 70% ao personal (Pix fora do app, em até 2 dias
+// úteis da liberação). A venda sai do "a repassar" e não é paga duas vezes.
+router.post('/owner/ficha-sales/:id/mark-paid-out', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const sale = await get('SELECT * FROM ficha_sales WHERE id = $1', [req.params.id]);
+    if (!sale) return bad(res, 404, 'NOT_FOUND', 'Venda de ficha não encontrada.');
+    if (sale.status !== 'approved') {
+      return bad(res, 409, 'NOT_APPROVED', 'Só venda liberada tem repasse para dar baixa.');
+    }
+    if (sale.payout_at) {
+      return bad(res, 409, 'ALREADY_PAID_OUT', 'Este repasse já teve baixa.');
+    }
+    const payoutAt = nowIso();
+    await run('UPDATE ficha_sales SET payout_at = $1 WHERE id = $2', [payoutAt, sale.id]);
+    return res.json({
+      id: sale.id,
+      status: sale.status,
+      trainerShareCents: sale.trainer_share_cents,
+      payoutAt,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/owner/ficha-sales/:id/undo-paid-out — desfaz uma baixa dada por
+// engano; a venda volta para o "a repassar".
+router.post('/owner/ficha-sales/:id/undo-paid-out', requireAuth, requireOwner, async (req, res, next) => {
+  try {
+    const sale = await get('SELECT * FROM ficha_sales WHERE id = $1', [req.params.id]);
+    if (!sale) return bad(res, 404, 'NOT_FOUND', 'Venda de ficha não encontrada.');
+    if (!sale.payout_at) {
+      return bad(res, 409, 'NOT_PAID_OUT', 'Este repasse ainda não teve baixa.');
+    }
+    await run('UPDATE ficha_sales SET payout_at = NULL WHERE id = $1', [sale.id]);
+    return res.json({ id: sale.id, status: sale.status, payoutAt: null });
   } catch (err) {
     return next(err);
   }
