@@ -2532,6 +2532,269 @@ window.markCharge = async function(id, action) {
   catch(e) { handleApiError(e); }
 };
 
+/* ---------------- PAGAMENTO DENTRO DO APP ----------------
+   Igual aos concorrentes: Pix com QR/copia-e-cola na própria tela e
+   cartão cadastrado uma vez, salvo para a próxima mensalidade.
+   A pessoa paga quando quiser — NÃO há cobrança automática.
+   O número do cartão nunca passa pelo TT: o MercadoPago.js tokeniza. */
+const CARD_BRANDS = ['Visa', 'Mastercard', 'Elo', 'Amex'];
+let mpSdkPromise = null;
+function loadMpSdk() {
+  if (window.MercadoPago) return Promise.resolve(window.MercadoPago);
+  if (!mpSdkPromise) {
+    mpSdkPromise = new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://sdk.mercadopago.com/js/v2';
+      sc.onload = () => resolve(window.MercadoPago);
+      sc.onerror = () => reject(new Error('Não consegui carregar o pagamento seguro. Confira a internet e tente de novo.'));
+      document.head.appendChild(sc);
+    });
+  }
+  return mpSdkPromise;
+}
+function brandLabel(brand) {
+  const b = String(brand || '').toLowerCase();
+  if (b.includes('visa')) return 'Visa';
+  if (b.includes('master')) return 'Mastercard';
+  if (b.includes('elo')) return 'Elo';
+  if (b.includes('amex') || b.includes('american')) return 'Amex';
+  if (b.includes('hiper')) return 'Hipercard';
+  return brand ? String(brand) : 'Cartão';
+}
+function pendingPaymentHtml(pay, reopenCall) {
+  if (!pay) return '';
+  if (pay.payMethod === 'pix' && pay.pixQrCode) {
+    return `<div class="pay-qr">
+      ${pay.pixQrBase64 ? `<img alt="QR Code Pix" src="data:image/png;base64,${esc(pay.pixQrBase64)}">` : ''}
+      <p class="small muted">Aponte a câmera do banco para o QR Code ou copie o código Pix:</p>
+      <div class="btn-row"><button class="btn btn-sm" onclick="copyText('${esc(pay.pixQrCode)}','Código Pix copiado! Cole no app do seu banco.')">Copiar código Pix</button>
+      <button class="btn btn-ghost btn-sm" onclick="route()">Já paguei, atualizar</button></div>
+    </div>`;
+  }
+  if (pay.status === 'awaiting_transparent') {
+    return `<div class="pay-status"><p class="small"><b>${pay.payMethod === 'card' ? 'Processando seu cartão…' : 'Gerando seu Pix…'}</b></p>
+      <p class="small muted">Aparece aqui nesta tela em até cerca de 10 minutos. Você não sai do app.</p>
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="route()">Atualizar agora</button></div></div>`;
+  }
+  if (pay.status === 'failed' || pay.status === 'rejected') {
+    return `<div class="pay-status"><p class="small"><b>Pagamento não aprovado.</b></p>
+      <p class="small muted">Nada foi cobrado. Tente de novo com Pix ou outro cartão.</p>
+      <div class="btn-row"><button class="btn btn-sm" onclick="${reopenCall}">Pagar aqui no app</button></div></div>`;
+  }
+  if (pay.payMethod === 'card') {
+    return `<div class="pay-status"><p class="small"><b>Cartão ${esc(brandLabel(pay.cardBrand))}${pay.cardLast4 ? ' •••• ' + esc(pay.cardLast4) : ''} em confirmação…</b></p>
+      <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="route()">Atualizar agora</button></div></div>`;
+  }
+  return '';
+}
+function savedCardsHtml(cards) {
+  if (!cards || !cards.length) return '';
+  return `<div class="card">
+    <h3>Cartão salvo</h3>
+    <p class="small muted">Pague a próxima mensalidade quando quiser, só confirmando o código de segurança. Sem cobrança automática.</p>
+    ${cards.map(c => `<div class="kv"><span>${esc(brandLabel(c.brand))} •••• ${esc(c.last4 || '••••')}${c.expMonth ? ` · vence ${String(c.expMonth).padStart(2, '0')}/${c.expYear}` : ''}</span>
+      <button class="btn btn-ghost btn-sm" onclick="removeSavedCard('${esc(c.cardId)}')">Remover</button></div>`).join('')}
+  </div>`;
+}
+window.removeSavedCard = async function(cardId) {
+  try {
+    await apiPost('/subscription/remove-card', { cardId });
+    toast('Cartão removido.');
+    route();
+  } catch (e) { handleApiError(e); }
+};
+
+/* target: {type:'trainer', plan, label, amountCents}
+          {type:'student', kind, label, amountCents} */
+window.openPayPanel = async function(target) {
+  const cfg = await apiGet('/config').catch(() => ({}));
+  const subPath = target.type === 'trainer' ? '/subscription' : '/student/subscription';
+  const sub = await apiGet(subPath).catch(() => ({}));
+  const saved = sub.savedCards || [];
+  const publicKey = cfg.mercadoPagoPublicKey || sub.mercadoPagoPublicKey || null;
+  window.__payTarget = target;
+  window.__paySaved = saved;
+  openModal(`
+    <h3>Pagar ${esc(target.label)}</h3>
+    <p class="muted">${brl(target.amountCents)} por 30 dias. Você paga quando quiser, aqui dentro do app. Sem cobrança automática.</p>
+    <div class="pay-tabs" role="tablist">
+      <button class="pay-tab on" id="pay-tab-pix" onclick="payTab('pix')">Pix</button>
+      <button class="pay-tab" id="pay-tab-card" onclick="payTab('card')">Cartão</button>
+    </div>
+    <div id="pay-pane-pix">
+      <p class="small muted">Geramos o QR Code e o código copia-e-cola aqui na tela. A liberação é automática após a confirmação.</p>
+      <div id="pay-pix-result"></div>
+      <div class="btn-row"><button class="btn btn-block" id="pay-pix-btn" onclick="payWithPix(this)">Gerar Pix de ${brl(target.amountCents)}</button></div>
+    </div>
+    <div id="pay-pane-card" class="hidden">
+      <p class="small muted">Aceitamos ${CARD_BRANDS.join(', ')} (crédito). Cadastre uma vez e salve para a próxima mensalidade.</p>
+      ${saved.length ? `<div id="pay-saved-box">
+        ${saved.map((c, i) => `<label class="pay-saved"><input type="radio" name="pay-saved-card" value="${esc(c.cardId)}" ${i === 0 ? 'checked' : ''}>
+          <span><b>${esc(brandLabel(c.brand))} •••• ${esc(c.last4 || '••••')}</b>${c.expMonth ? ` · vence ${String(c.expMonth).padStart(2, '0')}/${c.expYear}` : ''}</span></label>`).join('')}
+        <label class="pay-saved"><input type="radio" name="pay-saved-card" value=""> <span>Usar outro cartão</span></label>
+        <div id="pay-cvv-box">
+          <label for="pay-cvv">Código de segurança do cartão salvo</label>
+          <div id="pay-cvv" class="mp-field"></div>
+          <div class="btn-row"><button class="btn btn-block" id="pay-saved-btn" onclick="payWithSavedCard(this)">Pagar ${brl(target.amountCents)} agora</button></div>
+        </div>
+      </div>` : ''}
+      <div id="pay-new-card-box" class="${saved.length ? 'hidden' : ''}">
+        ${publicKey ? `<form id="pay-card-form">
+          <label for="pay-card-number">Número do cartão</label>
+          <div id="pay-card-number" class="mp-field"></div>
+          <div class="pay-grid">
+            <div><label for="pay-card-exp">Validade</label><div id="pay-card-exp" class="mp-field"></div></div>
+            <div><label for="pay-card-cvv">Código de segurança</label><div id="pay-card-cvv" class="mp-field"></div></div>
+          </div>
+          <label for="pay-card-name">Nome impresso no cartão</label>
+          <input id="pay-card-name" autocomplete="cc-name" placeholder="Como está no cartão">
+          <label for="pay-card-email">E-mail</label>
+          <input id="pay-card-email" type="email" autocomplete="email" value="${esc(state.user?.email || '')}">
+          <label for="pay-card-doc">CPF do titular</label>
+          <input id="pay-card-doc" inputmode="numeric" placeholder="000.000.000-00">
+          <select id="pay-card-issuer" class="hidden"></select>
+          <select id="pay-card-installments" class="hidden"></select>
+          <select id="pay-card-doc-type" class="hidden"></select>
+          <label class="pay-save"><input type="checkbox" id="pay-save-card" checked>
+            <span>Salvar este cartão para pagar a próxima mensalidade quando eu quiser. <b>Sem cobrança automática.</b></span></label>
+          <div class="btn-row"><button class="btn btn-block" type="submit" id="pay-card-btn">Pagar ${brl(target.amountCents)} agora</button></div>
+          <p class="small muted">Os dados do cartão vão direto para o Mercado Pago, em campos seguros. O TT Training não guarda o número do seu cartão.</p>
+        </form>` : `<p class="small"><b>Cartão dentro do app quase pronto.</b></p>
+          <p class="small muted">Falta ligar a chave pública do Mercado Pago no servidor. Enquanto isso, pague pelo Pix aqui na tela ou pelo Pix manual abaixo.</p>`}
+      </div>
+    </div>
+    <div class="btn-row"><button class="btn btn-ghost btn-block" onclick="closeModal()">Fechar</button></div>`);
+  if (publicKey) initPayCardForm(publicKey, target, saved);
+};
+window.payTab = function(which) {
+  $('#pay-tab-pix').classList.toggle('on', which === 'pix');
+  $('#pay-tab-card').classList.toggle('on', which === 'card');
+  $('#pay-pane-pix').classList.toggle('hidden', which !== 'pix');
+  $('#pay-pane-card').classList.toggle('hidden', which !== 'card');
+};
+async function submitPay(body) {
+  const target = window.__payTarget;
+  const path = target.type === 'trainer' ? '/subscription/pay' : '/student/subscription/pay';
+  const payload = target.type === 'trainer'
+    ? { plan: target.plan, ...body }
+    : { kind: target.kind, ...body };
+  return apiPost(path, payload);
+}
+window.payWithPix = async function(btn) {
+  btn.disabled = true;
+  btn.textContent = 'Gerando seu Pix…';
+  try {
+    const out = await submitPay({ method: 'pix' });
+    const box = $('#pay-pix-result');
+    if (out.payment && out.payment.pixQrCode) {
+      box.innerHTML = pendingPaymentHtml(out.payment, '');
+      btn.classList.add('hidden');
+    } else {
+      box.innerHTML = `<p class="small"><b>${esc(out.message || 'Gerando seu Pix…')}</b></p>`;
+      btn.textContent = 'Pix em geração — veja em Assinatura';
+      setTimeout(() => { closeModal(); route(); }, 1600);
+    }
+    toast(out.message || 'Pix solicitado!');
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Gerar Pix';
+    handleApiError(e);
+  }
+};
+let payMp = null;
+async function initPayCardForm(publicKey, target, saved) {
+  try {
+    const MercadoPago = await loadMpSdk();
+    payMp = new MercadoPago(publicKey, { locale: 'pt-BR' });
+    if (saved.length) {
+      const cvv = payMp.fields.create('securityCode', { placeholder: 'CVV' });
+      cvv.mount('pay-cvv');
+      window.__payCvvField = cvv;
+      document.querySelectorAll('input[name="pay-saved-card"]').forEach(r => {
+        r.addEventListener('change', () => {
+          const useSaved = Boolean(document.querySelector('input[name="pay-saved-card"]:checked')?.value);
+          $('#pay-cvv-box').classList.toggle('hidden', !useSaved);
+          $('#pay-new-card-box').classList.toggle('hidden', useSaved);
+        });
+      });
+    }
+    const form = $('#pay-card-form');
+    if (!form) return;
+    const cardForm = payMp.cardForm({
+      amount: String(target.amountCents / 100),
+      iframe: true,
+      form: {
+        id: 'pay-card-form',
+        cardNumber: { id: 'pay-card-number', placeholder: '0000 0000 0000 0000' },
+        expirationDate: { id: 'pay-card-exp', placeholder: 'MM/AA' },
+        securityCode: { id: 'pay-card-cvv', placeholder: 'CVV' },
+        cardholderName: { id: 'pay-card-name', placeholder: 'Nome no cartão' },
+        issuer: { id: 'pay-card-issuer' },
+        installments: { id: 'pay-card-installments' },
+        identificationType: { id: 'pay-card-doc-type' },
+        identificationNumber: { id: 'pay-card-doc', placeholder: 'CPF' },
+        cardholderEmail: { id: 'pay-card-email', placeholder: 'E-mail' },
+      },
+      callbacks: {
+        onFormMounted: (err) => { if (err) toast('Confira os dados do cartão.', 'err'); },
+        onSubmit: async (event) => {
+          event.preventDefault();
+          const btn = $('#pay-card-btn');
+          btn.disabled = true;
+          btn.textContent = 'Processando pagamento…';
+          try {
+            const data = cardForm.getCardFormData();
+            if (!data.token) throw new Error('Confira os dados do cartão e tente de novo.');
+            const out = await submitPay({
+              method: 'card', cardToken: data.token,
+              paymentMethodId: data.paymentMethodId || null,
+              issuerId: data.issuerId || null,
+              cardBrand: data.paymentMethodId || null,
+              saveCard: Boolean($('#pay-save-card')?.checked),
+            });
+            toast(out.message || 'Pagamento enviado!');
+            closeModal();
+            route();
+          } catch (e) {
+            btn.disabled = false;
+            btn.textContent = 'Pagar agora';
+            handleApiError(e);
+          }
+        },
+      },
+    });
+    window.__payCardForm = cardForm;
+  } catch (e) {
+    const box = $('#pay-new-card-box');
+    if (box) box.innerHTML = `<p class="small"><b>Não consegui abrir o formulário seguro do cartão.</b></p>
+      <p class="small muted">${esc(e.message || '')} Você pode pagar pelo Pix aqui na tela.</p>`;
+  }
+}
+window.payWithSavedCard = async function(btn) {
+  const cardId = document.querySelector('input[name="pay-saved-card"]:checked')?.value;
+  if (!cardId) { toast('Escolha o cartão salvo.', 'err'); return; }
+  btn.disabled = true;
+  btn.textContent = 'Processando pagamento…';
+  try {
+    const token = await payMp.fields.createCardToken({ cardId });
+    if (!token || !token.id) throw new Error('Confira o código de segurança e tente de novo.');
+    const saved = (window.__paySaved || []).find(c => String(c.cardId) === String(cardId)) || {};
+    const out = await submitPay({
+      method: 'card', cardToken: token.id, savedCardId: cardId,
+      cardBrand: saved.brand || null, cardLast4: saved.last4 || null,
+      saveCard: true,
+    });
+    toast(out.message || 'Pagamento enviado!');
+    closeModal();
+    route();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Pagar agora';
+    handleApiError(e);
+  }
+};
+
+
 /* ---------------- ASSINATURA ---------------- */
 async function renderAssinatura() {
   state.exercises = []; // plano pode ter mudado: recarrega o catálogo no próximo acesso
@@ -2571,15 +2834,17 @@ async function renderAssinatura() {
   ${sub?.status === 'pending' || sub?.pendingRequest ? `<div class="card" style="border-color:#E50914">
     <h3>Pagamento pendente</h3>
     <p class="small muted">Sua solicitação foi enviada${sub?.pendingRequest ? ` — plano ${esc(sub.pendingRequest.plan === 'essencial' ? 'Essencial' : sub.pendingRequest.plan === 'pro' ? 'Pro' : sub.pendingRequest.plan === 'academia' ? 'Academia' : sub.pendingRequest.plan)} (${brl(sub.pendingRequest.amountCents)})` : ''}.</p>
-    ${(sub.mercadoPagoEnabled || cfg.mercadoPagoEnabled) && sub.pendingCheckout?.checkoutUrl ? `<div class="btn-row"><a class="btn btn-sm" href="${esc(sub.pendingCheckout.checkoutUrl)}">Pagar com Pix ou cartão</a></div><p class="small muted">Você paga na tela segura do Mercado Pago. A confirmação e a liberação acontecem em até cerca de 10 minutos.</p>` : (sub.mercadoPagoEnabled || cfg.mercadoPagoEnabled) ? `<div class="btn-row"><button class="btn btn-sm" onclick="payTrainerWithMercadoPago('${sub.pendingRequest.plan}')">Gerar link Pix ou cartão</button></div><p class="small muted">O link de pagamento aparece nesta tela em até cerca de 10 minutos. Atualize a tela depois desse prazo.</p>` : ''}
+    ${pendingPaymentHtml(sub.pendingPayment, `openPayPanel({type:'trainer',plan:'${sub.pendingRequest.plan}',label:'plano',amountCents:${sub.pendingRequest.amountCents}})`)}
+    ${!sub.pendingPayment || sub.pendingPayment.status === 'failed' || sub.pendingPayment.status === 'rejected' ? `<div class="btn-row"><button class="btn btn-sm" onclick="openPayPanel({type:'trainer',plan:'${sub.pendingRequest.plan}',label:'plano',amountCents:${sub.pendingRequest.amountCents}})">Pagar aqui no app — Pix ou cartão</button></div>` : ''}
     <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
     <div class="btn-row"><button class="btn btn-sm" onclick="copyText('${esc(cfg.pixKey)}','Chave Pix copiada! Confira os últimos 4 dígitos no banco.')">Copiar chave Pix</button></div>`
     : `<p class="small muted">A chave Pix ainda não foi configurada pelo dono da plataforma. Aguarde o contato dele.</p>`}
-    <p class="small muted">No Mercado Pago, a liberação é automática após a confirmação. No Pix manual, o dono confirma e libera seu plano.</p>
+    <p class="small muted">Pagando aqui no app, a liberação é automática após a confirmação. No Pix manual, o dono confirma e libera seu plano.</p>
   </div>` : ''}
+  ${savedCardsHtml(sub?.savedCards)}
   <div class="grid grid-2">
   ${plans.map(p => {
     const isCurrent = String(curId) === String(p.id) || (sub?.plan?.name && sub.plan.name === p.name);
@@ -2599,36 +2864,13 @@ async function renderAssinatura() {
   <div class="card">
     <h3>Como funciona o pagamento</h3>
     <p class="small muted">1. Toque em “Assinar” no plano desejado.<br>
-    2. Pague com Pix ou cartão na tela segura do Mercado Pago. O Pix manual continua como reserva.<br>
-    3. Após a confirmação, seu plano libera sozinho por 30 dias.<br>
+    2. Pague aqui dentro do app: Pix com QR Code ou cartão (Visa, Mastercard, Elo, Amex). Você paga a mensalidade quando quiser — sem cobrança automática. O Pix manual continua como reserva.<br>
+    3. Após a confirmação, seu plano libera sozinho por 30 dias. Se salvar o cartão, na próxima vez é só confirmar o código de segurança.<br>
     Taxas de cobrança aos seus alunos: Pix 1% + R$ 1,99 · cartão 4,99% + R$ 1,99.</p>
   </div>`;
 }
 window.requestPlan = function(planId, planName, priceCents) {
-  confirmModal('Assinar o plano ' + planName,
-    (planId === 'academia'
-      ? 'Valor: a partir de R$ 99+/mês, conforme o tamanho da equipe. Você paga com Pix ou cartão no Mercado Pago, ou pelo Pix manual.'
-      : `Valor: ${brl(priceCents)} por 30 dias. Você paga com Pix ou cartão no Mercado Pago, ou pelo Pix manual.`),
-    'Continuar', async () => {
-      try {
-        const cfg = await apiGet('/config').catch(() => ({}));
-        if (cfg.mercadoPagoEnabled) {
-          const out = await apiPost('/subscription/checkout', { plan: planId });
-          if (out.checkoutUrl) { location.href = out.checkoutUrl; return; }
-          if (out.checkoutPending) { toast(out.message || 'Pedido criado. O link aparece em até cerca de 10 minutos.'); route(); return; }
-        }
-        await apiPost('/subscription/request', { plan: planId });
-        toast('Solicitação enviada! Pague via Pix e aguarde a liberação.');
-        route();
-      } catch(e) { handleApiError(e); }
-    });
-};
-window.payTrainerWithMercadoPago = async function(plan) {
-  try {
-    const out = await apiPost('/subscription/checkout', { plan });
-    if (out.checkoutUrl) location.href = out.checkoutUrl;
-    else if (out.checkoutPending) { toast(out.message || 'Link em preparação. Volte em até cerca de 10 minutos.'); route(); }
-  } catch(e) { handleApiError(e); }
+  openPayPanel({ type: 'trainer', plan: planId, label: 'plano ' + planName, amountCents: priceCents });
 };
 /* ---------------- ASSINATURA DO ALUNO ---------------- */
 async function renderAssinaturaAluno() {
@@ -2659,9 +2901,8 @@ async function renderAssinaturaAluno() {
   ${pending ? `<div class="card" style="border-color:#E50914">
     <h3>Pagamento pendente</h3>
     <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Não pague este valor ao seu personal.</p>
-    ${mpEnabled && sub.pendingCheckout && sub.pendingCheckout.checkoutUrl ? `<div class="btn-row"><a class="btn btn-sm" href="${esc(sub.pendingCheckout.checkoutUrl)}">Pagar com Pix ou cartão</a></div>
-    <p class="small muted">Você paga na tela segura do Mercado Pago. A confirmação e a liberação acontecem em até cerca de 10 minutos.</p>` : mpEnabled ? `<div class="btn-row"><button class="btn btn-sm" onclick="payStudentWithMercadoPago('${pending.kind}')">Gerar link Pix ou cartão</button></div>
-    <p class="small muted">O link de pagamento aparece nesta tela em até cerca de 10 minutos. Atualize a tela depois desse prazo.</p>` : ''}
+    ${pendingPaymentHtml(sub.pendingPayment, `openPayPanel({type:'student',kind:'${pending.kind}',label:'${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'}',amountCents:${pending.amountCents}})`)}
+    ${!sub.pendingPayment || sub.pendingPayment.status === 'failed' || sub.pendingPayment.status === 'rejected' ? `<div class="btn-row"><button class="btn btn-sm" onclick="openPayPanel({type:'student',kind:'${pending.kind}',label:'${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'}',amountCents:${pending.amountCents}})">Pagar aqui no app — Pix ou cartão</button></div>` : ''}
     <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
@@ -2670,6 +2911,7 @@ async function renderAssinaturaAluno() {
     : `<p class="small muted">A chave Pix ainda não foi configurada. Fale com seu personal.</p>`}
     <p class="small muted">Depois do pagamento, a liberação é feita pela plataforma.</p>
   </div>` : ''}
+  ${savedCardsHtml(sub.savedCards)}
   <div class="grid grid-2">
     <div class="card plan-card ${paid ? 'current' : ''}">
       ${paid ? '<span class="badge badge-red">Plano atual</span>' : ''}
@@ -2691,37 +2933,15 @@ async function renderAssinaturaAluno() {
   <div class="card">
     <h3>Como funciona o pagamento</h3>
     <p class="small muted">1. Toque em assinar ou comprar a ficha.<br>
-    2. ${mpEnabled ? 'Pague com Pix ou cartão na tela segura do Mercado Pago. Não pague este valor ao seu personal.' : 'Pague o valor via Pix direto para a TT Training (a chave aparece aqui na tela quando o pedido está pendente). Não pague este valor ao seu personal.'}<br>
-    3. ${mpEnabled ? 'Após a confirmação, seu plano ou crédito de ficha libera sozinho. O Pix manual continua como reserva.' : 'A plataforma confirma o Pix e libera seu plano ou seu crédito de ficha no mesmo dia útil.'}</p>
+    2. Pague aqui dentro do app: Pix com QR Code ou cartão (Visa, Mastercard, Elo, Amex). Você paga a mensalidade quando quiser — sem cobrança automática. Não pague este valor ao seu personal.<br>
+    3. Após a confirmação, seu plano ou crédito de ficha libera sozinho. Se salvar o cartão, na próxima vez é só confirmar o código de segurança. O Pix manual continua como reserva.</p>
   </div>`;
 }
 window.requestStudentPlan = function(kind) {
   const isPlano = kind === 'plano';
-  confirmModal(isPlano ? 'Assinar o Plano do Aluno' : 'Comprar ficha avulsa',
-    isPlano
-      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres. Você paga para a TT Training, não ao seu personal.'
-      : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Você paga para a TT Training, não ao seu personal.',
-    'Continuar', async () => {
-      try {
-        const cfg = await apiGet('/config').catch(() => ({}));
-        if (cfg.mercadoPagoEnabled) {
-          const out = await apiPost('/student/subscription/checkout', { kind });
-          if (out.checkoutUrl) { location.href = out.checkoutUrl; return; }
-          if (out.checkoutPending) { toast(out.message || 'Pedido criado. O link aparece em até cerca de 10 minutos.'); route(); return; }
-        }
-        await apiPost('/student/subscription/request', { kind });
-        toast('Pedido enviado! Pague via Pix e aguarde a liberação.');
-        route();
-      } catch(e) { handleApiError(e); }
-    });
-};
-
-window.payStudentWithMercadoPago = async function(kind) {
-  try {
-    const out = await apiPost('/student/subscription/checkout', { kind });
-    if (out.checkoutUrl) location.href = out.checkoutUrl;
-    else if (out.checkoutPending) { toast(out.message || 'Link em preparação. Volte em até cerca de 10 minutos.'); route(); }
-  } catch(e) { handleApiError(e); }
+  openPayPanel({ type: 'student', kind,
+    label: isPlano ? 'Plano do Aluno' : 'ficha avulsa',
+    amountCents: isPlano ? 2990 : 7990 });
 };
 
 /* ---------------- ASSINATURAS (dono) ---------------- */
