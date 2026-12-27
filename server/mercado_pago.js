@@ -28,6 +28,19 @@ function isConfigured(env = process.env) {
   return Boolean(accessToken(env) && webhookSecret(env));
 }
 
+// Public Key não é segredo: ela vai para o navegador para o MercadoPago.js
+// tokenizar o cartão dentro do TT. Sem ela, o formulário de cartão não abre.
+function publicKey(env = process.env) {
+  return clean(env.MERCADO_PAGO_PUBLIC_KEY);
+}
+
+// Cobrar direto do servidor só precisa do Access Token; o segredo do
+// webhook serve para validar o aviso. Sem token no Render, quem cobra é a
+// rodada da Muse com a chave do cofre (mesmo caminho, até ~10 minutos).
+function canChargeDirect(env = process.env) {
+  return Boolean(accessToken(env));
+}
+
 function publicBaseUrl(req, env = process.env) {
   const configured = clean(env.PUBLIC_BASE_URL) || clean(env.RENDER_EXTERNAL_URL);
   if (configured) return configured.replace(/\/+$/, '');
@@ -89,6 +102,79 @@ function buildPreference({ request, student, trainer, externalReference, baseUrl
   };
 }
 
+
+function paymentTitle(request) {
+  if (request.plan) {
+    const planName = request.plan[0].toUpperCase() + request.plan.slice(1);
+    return `TT Training — Plano ${planName} do personal`;
+  }
+  return request.kind === 'plano'
+    ? 'TT Training — Plano do Aluno'
+    : 'TT Training — Ficha avulsa';
+}
+
+function payerPayload(payer) {
+  const out = { email: payer.email };
+  const digits = String(payer.cpf || '').replace(/\D/g, '');
+  if (digits.length === 11) out.identification = { type: 'CPF', number: digits };
+  if (payer.name) {
+    const parts = String(payer.name).trim().split(/\s+/);
+    out.first_name = parts[0];
+    if (parts.length > 1) out.last_name = parts.slice(1).join(' ');
+  }
+  return out;
+}
+
+// Pix transparente: QR Code e copia-e-cola aparecem dentro do TT.
+function buildPixPayment({ request, payer, externalReference, baseUrl }) {
+  return {
+    transaction_amount: centsToReais(request.amount_cents),
+    description: paymentTitle(request),
+    payment_method_id: 'pix',
+    external_reference: externalReference,
+    notification_url: `${baseUrl}/api/webhooks/mercado-pago?source_news=webhooks`,
+    payer: payerPayload(payer),
+  };
+}
+
+// Cartão avulso (ficha): token gerado no navegador pelo MercadoPago.js;
+// número do cartão nunca passa pelo nosso servidor.
+function buildCardPayment({ request, payer, externalReference, baseUrl, cardToken, paymentMethodId, issuerId, customerId }) {
+  return {
+    transaction_amount: centsToReais(request.amount_cents),
+    description: paymentTitle(request),
+    token: cardToken,
+    installments: 1,
+    payment_method_id: paymentMethodId || undefined,
+    issuer_id: issuerId ? String(issuerId) : undefined,
+    external_reference: externalReference,
+    notification_url: `${baseUrl}/api/webhooks/mercado-pago?source_news=webhooks`,
+    statement_descriptor: 'TT TRAINING',
+    // Com customer, o cartão fica salvo no Mercado Pago para a próxima
+    // mensalidade (a pessoa paga quando quiser, sem cobrança automática).
+    payer: customerId ? { type: 'customer', id: String(customerId) } : payerPayload(payer),
+  };
+}
+
+// Assinatura automática mensal no cartão salvo (preapproval sem plano):
+// cadastra uma vez, o Mercado Pago cobra todo mês sozinho.
+function buildPreapproval({ request, payer, externalReference, baseUrl, cardToken }) {
+  return {
+    reason: paymentTitle(request).slice(0, 60),
+    external_reference: externalReference,
+    payer_email: payer.email,
+    card_token_id: cardToken,
+    auto_recurring: {
+      frequency: 1,
+      frequency_type: 'months',
+      transaction_amount: centsToReais(request.amount_cents),
+      currency_id: 'BRL',
+    },
+    back_url: `${baseUrl}/#/assinatura`,
+    status: 'authorized',
+  };
+}
+
 async function mpRequest(path, { method = 'GET', body, idempotencyKey, env = process.env, fetchImpl = fetch } = {}) {
   const token = accessToken(env);
   if (!token) {
@@ -132,6 +218,66 @@ async function createPreference(args, opts = {}) {
 
 async function getPayment(paymentId, opts = {}) {
   return mpRequest(`/v1/payments/${encodeURIComponent(String(paymentId))}`, opts);
+}
+
+async function createPayment(body, { idempotencyKey, ...opts } = {}) {
+  return mpRequest('/v1/payments', { method: 'POST', body, idempotencyKey, ...opts });
+}
+
+async function createPreapproval(body, { idempotencyKey, ...opts } = {}) {
+  return mpRequest('/preapproval', { method: 'POST', body, idempotencyKey, ...opts });
+}
+
+async function cancelPreapproval(preapprovalId, opts = {}) {
+  return mpRequest(`/preapproval/${encodeURIComponent(String(preapprovalId))}`, {
+    method: 'PUT', body: { status: 'cancelled' }, ...opts,
+  });
+}
+
+async function getPreapproval(preapprovalId, opts = {}) {
+  return mpRequest(`/preapproval/${encodeURIComponent(String(preapprovalId))}`, opts);
+}
+
+async function searchCustomer(email, opts = {}) {
+  const data = await mpRequest(`/v1/customers/search?email=${encodeURIComponent(email)}`, opts);
+  const results = (data && data.results) || [];
+  return results[0] || null;
+}
+
+async function createCustomer(payer, opts = {}) {
+  return mpRequest('/v1/customers', {
+    method: 'POST',
+    body: {
+      email: payer.email,
+      first_name: payer.name ? String(payer.name).trim().split(/\s+/)[0] : undefined,
+      identification: payer.cpf && String(payer.cpf).replace(/\D/g, '').length === 11
+        ? { type: 'CPF', number: String(payer.cpf).replace(/\D/g, '') } : undefined,
+    },
+    ...opts,
+  });
+}
+
+async function ensureCustomer(payer, opts = {}) {
+  const found = await searchCustomer(payer.email, opts);
+  if (found && found.id) return found;
+  try {
+    return await createCustomer(payer, opts);
+  } catch (err) {
+    const again = await searchCustomer(payer.email, opts);
+    if (again && again.id) return again;
+    throw err;
+  }
+}
+
+async function listCustomerCards(customerId, opts = {}) {
+  const data = await mpRequest(`/v1/customers/${encodeURIComponent(String(customerId))}/cards`, opts);
+  return Array.isArray(data) ? data : [];
+}
+
+async function deleteCustomerCard(customerId, cardId, opts = {}) {
+  return mpRequest(
+    `/v1/customers/${encodeURIComponent(String(customerId))}/cards/${encodeURIComponent(String(cardId))}`,
+    { method: 'DELETE', ...opts });
 }
 
 // Assinatura oficial do webhook: x-signature = "ts=...,v1=...";
@@ -184,6 +330,21 @@ module.exports = {
   buildPreference,
   createPreference,
   getPayment,
+  publicKey,
+  canChargeDirect,
+  paymentTitle,
+  buildPixPayment,
+  buildCardPayment,
+  buildPreapproval,
+  createPayment,
+  createPreapproval,
+  cancelPreapproval,
+  getPreapproval,
+  searchCustomer,
+  createCustomer,
+  ensureCustomer,
+  listCustomerCards,
+  deleteCustomerCard,
   verifyWebhookSignature,
   paymentAmounts,
   paymentMethod,
