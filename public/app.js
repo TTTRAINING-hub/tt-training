@@ -2569,14 +2569,16 @@ async function renderAssinatura() {
   </div>
   <h3 style="margin:16px 0 8px">Planos</h3>
   ${sub?.status === 'pending' || sub?.pendingRequest ? `<div class="card" style="border-color:#E50914">
-    <h3>Pagamento pendente via Pix</h3>
-    <p class="small muted">Sua solicitação foi enviada${sub?.pendingRequest ? ` — plano ${esc(sub.pendingRequest.plan === 'essencial' ? 'Essencial' : sub.pendingRequest.plan === 'pro' ? 'Pro' : sub.pendingRequest.plan === 'academia' ? 'Academia' : sub.pendingRequest.plan)} (${brl(sub.pendingRequest.amountCents)})` : ''}. Pague o valor do plano via Pix para liberar:</p>
+    <h3>Pagamento pendente</h3>
+    <p class="small muted">Sua solicitação foi enviada${sub?.pendingRequest ? ` — plano ${esc(sub.pendingRequest.plan === 'essencial' ? 'Essencial' : sub.pendingRequest.plan === 'pro' ? 'Pro' : sub.pendingRequest.plan === 'academia' ? 'Academia' : sub.pendingRequest.plan)} (${brl(sub.pendingRequest.amountCents)})` : ''}.</p>
+    ${(sub.mercadoPagoEnabled || cfg.mercadoPagoEnabled) && sub.pendingCheckout?.checkoutUrl ? `<div class="btn-row"><a class="btn btn-sm" href="${esc(sub.pendingCheckout.checkoutUrl)}">Pagar com Pix ou cartão</a></div><p class="small muted">Você paga na tela segura do Mercado Pago. A confirmação e a liberação acontecem em até cerca de 10 minutos.</p>` : (sub.mercadoPagoEnabled || cfg.mercadoPagoEnabled) ? `<div class="btn-row"><button class="btn btn-sm" onclick="payTrainerWithMercadoPago('${sub.pendingRequest.plan}')">Gerar link Pix ou cartão</button></div><p class="small muted">O link de pagamento aparece nesta tela em até cerca de 10 minutos. Atualize a tela depois desse prazo.</p>` : ''}
+    <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
     <div class="btn-row"><button class="btn btn-sm" onclick="copyText('${esc(cfg.pixKey)}','Chave Pix copiada! Confira os últimos 4 dígitos no banco.')">Copiar chave Pix</button></div>`
     : `<p class="small muted">A chave Pix ainda não foi configurada pelo dono da plataforma. Aguarde o contato dele.</p>`}
-    <p class="small muted">Depois do pagamento, o dono confirma o Pix e libera seu plano.</p>
+    <p class="small muted">No Mercado Pago, a liberação é automática após a confirmação. No Pix manual, o dono confirma e libera seu plano.</p>
   </div>` : ''}
   <div class="grid grid-2">
   ${plans.map(p => {
@@ -2587,7 +2589,7 @@ async function renderAssinatura() {
       <div class="plan-price">${esc(planPriceShort(p))}<span>/mês</span></div>
       <p class="small muted">${p.studentLimit ? 'Até ' + p.studentLimit + ' alunos' : 'Alunos ilimitados'}${p.id === 'academia' ? ' · valor inicial, conforme a equipe' : ''}</p>
       ${(p.features||[]).map(f=>`<div class="feat">${esc(f)}</div>`).join('')}
-      ${!isCurrent ? `<div class="btn-row"><button class="btn btn-sm" onclick="requestPlan('${p.id}','${esc(p.name)}',${p.priceCents})">Solicitar liberação</button></div>` : ''}
+      ${!isCurrent ? `<div class="btn-row"><button class="btn btn-sm" onclick="requestPlan('${p.id}','${esc(p.name)}',${p.priceCents})">Assinar ${esc(p.name)}</button></div>` : ''}
     </div>`; }).join('')}
   </div>
   <div class="card">
@@ -2596,23 +2598,38 @@ async function renderAssinatura() {
   </div>
   <div class="card">
     <h3>Como funciona o pagamento</h3>
-    <p class="small muted">1. Toque em “Solicitar liberação” no plano desejado.<br>
-    2. Pague o valor via Pix (a chave aparece aqui na tela quando o pedido está pendente).<br>
-    3. O dono da plataforma confirma o Pix e libera seu plano.<br>
+    <p class="small muted">1. Toque em “Assinar” no plano desejado.<br>
+    2. Pague com Pix ou cartão na tela segura do Mercado Pago. O Pix manual continua como reserva.<br>
+    3. Após a confirmação, seu plano libera sozinho por 30 dias.<br>
     Taxas de cobrança aos seus alunos: Pix 1% + R$ 1,99 · cartão 4,99% + R$ 1,99.</p>
   </div>`;
 }
 window.requestPlan = function(planId, planName, priceCents) {
-  confirmModal('Solicitar liberação do plano ' + planName,
+  confirmModal('Assinar o plano ' + planName,
     (planId === 'academia'
-      ? 'Valor: a partir de R$ 99+/mês, conforme o tamanho da equipe. Após confirmar, pague via Pix e aguarde a liberação pelo dono da plataforma.'
-      : `Valor: ${brl(priceCents)}/mês. Após confirmar, pague via Pix e aguarde a liberação pelo dono da plataforma.`),
-    'Solicitar', async () => {
-      try { await apiPost('/subscription/request', { plan: planId }); toast('Solicitação enviada! Pague via Pix e aguarde a liberação.'); route(); }
-      catch(e) { handleApiError(e); }
+      ? 'Valor: a partir de R$ 99+/mês, conforme o tamanho da equipe. Você paga com Pix ou cartão no Mercado Pago, ou pelo Pix manual.'
+      : `Valor: ${brl(priceCents)} por 30 dias. Você paga com Pix ou cartão no Mercado Pago, ou pelo Pix manual.`),
+    'Continuar', async () => {
+      try {
+        const cfg = await apiGet('/config').catch(() => ({}));
+        if (cfg.mercadoPagoEnabled) {
+          const out = await apiPost('/subscription/checkout', { plan: planId });
+          if (out.checkoutUrl) { location.href = out.checkoutUrl; return; }
+          if (out.checkoutPending) { toast(out.message || 'Pedido criado. O link aparece em até cerca de 10 minutos.'); route(); return; }
+        }
+        await apiPost('/subscription/request', { plan: planId });
+        toast('Solicitação enviada! Pague via Pix e aguarde a liberação.');
+        route();
+      } catch(e) { handleApiError(e); }
     });
 };
-
+window.payTrainerWithMercadoPago = async function(plan) {
+  try {
+    const out = await apiPost('/subscription/checkout', { plan });
+    if (out.checkoutUrl) location.href = out.checkoutUrl;
+    else if (out.checkoutPending) { toast(out.message || 'Link em preparação. Volte em até cerca de 10 minutos.'); route(); }
+  } catch(e) { handleApiError(e); }
+};
 /* ---------------- ASSINATURA DO ALUNO ---------------- */
 async function renderAssinaturaAluno() {
   view().innerHTML = `<h1>Assinatura</h1><p class="muted">Carregando…</p>`;
