@@ -356,13 +356,13 @@ function showPlanModal(msg, code) {
   openModal(`<h3 class="title-ico"><span class="ico-chip tone-gold">${icon('star')}</span>${title}</h3>
     <p class="muted">${esc(msg || '')}</p>
     <div class="btn-row"><button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Agora não</button>
-    <button class="btn" style="flex:1" onclick="closeModal();location.hash='#/assinatura'">Ver Assinatura</button></div>`);
+    <button class="btn" style="flex:1" onclick="goAssinatura()">Ver Assinatura</button></div>`);
 }
 function upsellCard(title, text) {
   return `<div class="card" style="border-color:rgba(255,46,62,.45)">
     <h3 class="title-ico"><span class="ico-chip tone-gold">${icon('star')}</span>${esc(title)}</h3>
     <p class="small muted" style="margin-top:8px">${esc(text)}</p>
-    <div class="btn-row"><a class="btn btn-sm" href="#/assinatura">Ver Assinatura</a></div></div>`;
+    <div class="btn-row"><a class="btn btn-sm" href="#/assinatura" onclick="goAssinatura(event)">Ver Assinatura</a></div></div>`;
 }
 
 function logout(silent) {
@@ -388,6 +388,12 @@ function openModal(html) {
   root.innerHTML = `<div class="modal-back" onclick="if(event.target===this)closeModal()"><div class="modal">${html}</div></div>`;
 }
 function closeModal() { $('#modal-root').innerHTML = ''; }
+window.goAssinatura = function(event) {
+  if (event) event.preventDefault();
+  closeModal();
+  if (location.hash === '#/assinatura') route();
+  else location.hash = '#/assinatura';
+};
 function confirmModal(title, text, okLabel, onOk) {
   window.__confirmOk = onOk;
   openModal(`<h3>${esc(title)}</h3><p class="muted">${esc(text)}</p>
@@ -398,7 +404,7 @@ function showLimitModal(msg) {
   openModal(`<h3>Limite do plano atingido</h3><p class="muted">${esc(msg)}</p>
     <p class="small muted" style="margin-top:8px">Faça upgrade do seu plano para continuar.</p>
     <div class="btn-row"><button class="btn btn-ghost" style="flex:1" onclick="closeModal()">Agora não</button>
-    <button class="btn" style="flex:1" onclick="closeModal();location.hash='#/assinatura'">Ver Assinatura</button></div>`);
+    <button class="btn" style="flex:1" onclick="goAssinatura()">Ver Assinatura</button></div>`);
 }
 
 /* ---------------- chrome / navegação ---------------- */
@@ -469,6 +475,10 @@ $('#side-logout').addEventListener('click', () => logout());
 
 /* ---------------- roteador ---------------- */
 window.addEventListener('hashchange', route);
+document.addEventListener('click', (event) => {
+  const link = event.target.closest && event.target.closest('[data-nav]');
+  if (link && link.getAttribute('href') === location.hash) { event.preventDefault(); route(); }
+});
 async function route() {
   stopChatPoll();
   const hash = location.hash || '#/login';
