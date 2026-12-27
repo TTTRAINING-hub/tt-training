@@ -312,7 +312,24 @@ CREATE TABLE IF NOT EXISTS mercado_pago_payments (
   method TEXT,
   created_at ${TS()} NOT NULL,
   updated_at ${TS()} NOT NULL,
-  approved_at ${TS()}
+  approved_at ${TS()},
+  pay_method TEXT,
+  card_token TEXT,
+  payer_email TEXT,
+  payer_name TEXT,
+  payer_cpf TEXT,
+  pix_qr_code TEXT,
+  pix_qr_base64 TEXT,
+  pix_expires_at TEXT,
+  card_last4 TEXT,
+  card_brand TEXT,
+  preapproval_id TEXT,
+  status_detail TEXT,
+  payment_method_id TEXT,
+  issuer_id TEXT,
+  save_card INTEGER NOT NULL DEFAULT 0,
+  customer_id TEXT,
+  saved_card_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mp_payments_request
   ON mercado_pago_payments (request_id, status);
@@ -334,7 +351,24 @@ CREATE TABLE IF NOT EXISTS trainer_mercado_pago_payments (
   method TEXT,
   created_at ${TS()} NOT NULL,
   updated_at ${TS()} NOT NULL,
-  approved_at ${TS()}
+  approved_at ${TS()},
+  pay_method TEXT,
+  card_token TEXT,
+  payer_email TEXT,
+  payer_name TEXT,
+  payer_cpf TEXT,
+  pix_qr_code TEXT,
+  pix_qr_base64 TEXT,
+  pix_expires_at TEXT,
+  card_last4 TEXT,
+  card_brand TEXT,
+  preapproval_id TEXT,
+  status_detail TEXT,
+  payment_method_id TEXT,
+  issuer_id TEXT,
+  save_card INTEGER NOT NULL DEFAULT 0,
+  customer_id TEXT,
+  saved_card_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_trainer_mp_payments_request
   ON trainer_mercado_pago_payments (request_id, status);
@@ -343,6 +377,50 @@ CREATE TABLE IF NOT EXISTS muse_payment_nonces (
   nonce TEXT PRIMARY KEY,
   created_at ${TS()} NOT NULL
 );
+
+-- Assinatura automática no cartão (preapproval do Mercado Pago): a pessoa
+-- cadastra o cartão uma vez dentro do TT e o Mercado Pago cobra todo mês
+-- sozinho, igual aos concorrentes. Guardamos só últimos 4 dígitos/bandeira.
+CREATE TABLE IF NOT EXISTS mp_subscriptions (
+  id ${ID()},
+  user_type TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  plan TEXT,
+  amount_cents INTEGER NOT NULL,
+  external_reference TEXT UNIQUE NOT NULL,
+  preapproval_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending_creation',
+  card_last4 TEXT,
+  card_brand TEXT,
+  payer_email TEXT,
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
+  last_payment_id TEXT,
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mp_subscriptions_user
+  ON mp_subscriptions (user_type, user_id, status);
+
+-- Cartão salvo para pagar quando quiser (sem cobrança automática): a
+-- pessoa escolhe pagar a mensalidade, confirma com o código de segurança
+-- e pronto. Guardamos só últimos 4 dígitos, bandeira e validade.
+CREATE TABLE IF NOT EXISTS mp_saved_cards (
+  id ${ID()},
+  user_type TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  customer_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  last4 TEXT,
+  brand TEXT,
+  exp_month INTEGER,
+  exp_year INTEGER,
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()} NOT NULL,
+  UNIQUE (user_type, user_id, card_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mp_saved_cards_user
+  ON mp_saved_cards (user_type, user_id);
 
 -- Memória do Assistente TT: conversa persistida por usuário (personal ou
 -- aluno), para ele lembrar do contexto entre sessões. role: 'user' |
@@ -512,6 +590,21 @@ async function seed() {
   try {
     await exec('ALTER TABLE students ADD COLUMN cpf TEXT');
   } catch (_) { /* coluna já existe */ }
+  // Pagamento dentro do app (2026-12-27): Pix transparente e cartão salvo
+  // recorrente. Colunas novas nas tentativas já existentes. Idempotente.
+  for (const table of ['mercado_pago_payments', 'trainer_mercado_pago_payments']) {
+    try {
+      await exec(`ALTER TABLE ${table} ADD COLUMN save_card INTEGER NOT NULL DEFAULT 0`);
+    } catch (_) { /* coluna já existe */ }
+    for (const col of ['pay_method', 'card_token', 'payer_email', 'payer_name',
+      'payer_cpf', 'pix_qr_code', 'pix_qr_base64', 'pix_expires_at',
+      'card_last4', 'card_brand', 'preapproval_id', 'status_detail',
+      'payment_method_id', 'issuer_id', 'customer_id', 'saved_card_id']) {
+      try {
+        await exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT`);
+      } catch (_) { /* coluna já existe */ }
+    }
+  }
   await exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_trainers_cpf ON trainers (cpf) WHERE cpf IS NOT NULL'
   );
