@@ -139,6 +139,9 @@ const ICON_PATHS = {
   chevronDown:'<path d="m5.5 9.5 6.5 6.5 6.5-6.5"/>',
   grip:'<path d="M9 5.5h.01M15 5.5h.01M9 12h.01M15 12h.01M9 18.5h.01M15 18.5h.01" stroke-width="2.7"/>',
   plus:'<path d="M12 5v14M5 12h14"/>',
+  bell:'<path d="M6 16.5v-5a6 6 0 0 1 12 0v5l1.6 3.2H4.4L6 16.5z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/>',
+  bluetooth:'<path d="m7 8 10 8-5 4V4l5 4L7 16"/>',
+  wifiOff:'<path d="m4 4 16 16"/><path d="M8.5 16.5a5 5 0 0 1 7 0M5.6 13a9.4 9.4 0 0 1 3.2-2.2M12 20h.01" stroke-width="2.2"/><path d="M10.7 5.1A16 16 0 0 1 21 9.5M3 9.5a16 16 0 0 1 4-2.7"/>',
 };
 function icon(name, cls) {
   const paths = ICON_PATHS[name] || '';
@@ -225,7 +228,10 @@ const lsDel = k => { try { localStorage.removeItem(k); } catch(_) {} };
 const execDraftKey = wid => 'tt_exec_' + wid;
 function saveExecDraft() {
   if (!state.exec) return;
-  lsSet(execDraftKey(state.exec.workoutId), { workoutId: state.exec.workoutId, items: state.exec.items, savedAt: Date.now() });
+  lsSet(execDraftKey(state.exec.workoutId), {
+    workoutId: state.exec.workoutId, items: state.exec.items,
+    clientActionId: state.exec.clientActionId || null, savedAt: Date.now(),
+  });
 }
 function loadExecDraft(wid) { return lsGet(execDraftKey(wid), null); }
 function clearExecDraft(wid) { lsDel(execDraftKey(wid)); }
@@ -237,27 +243,61 @@ function persistTimer(endAt, itemIdx, workoutId, seconds) { lsSet(TIMER_KEY, { e
 function readPersistedTimer() { return lsGet(TIMER_KEY, null); }
 function clearPersistedTimer() { lsDel(TIMER_KEY); }
 
-/* sessões concluídas sem internet entram na fila e são enviadas depois */
+/* sessões concluídas sem internet entram na fila e são enviadas depois.
+   Cada ação tem um id único (clientActionId, ver tt-offline.js): o
+   servidor reconhece o reenvio e não grava o treino duas vezes. */
 const PENDING_KEY = 'tt_pending_sessions';
 function queuePendingSession(payload) {
-  const q = lsGet(PENDING_KEY, []);
-  q.push({ ...payload, queuedAt: new Date().toISOString() });
-  lsSet(PENDING_KEY, q);
+  const { queue, action } = window.TTOffline.enqueue(lsGet(PENDING_KEY, []), {
+    ...payload, queuedAt: new Date().toISOString(),
+  });
+  lsSet(PENDING_KEY, queue);
+  return action;
 }
 function pendingSessionsCount() { return lsGet(PENDING_KEY, []).length; }
+let flushingPending = false;
 async function flushPendingSessions() {
-  if (!state.token) return;
+  if (!state.token || flushingPending) return;
   const q = lsGet(PENDING_KEY, []);
   if (!q.length) return;
-  const remaining = [];
-  let sent = 0;
-  for (const p of q) {
-    try { await apiPost('/sessions', { workoutId: p.workoutId, logs: p.logs, feedback: p.feedback || null }); sent++; }
-    catch(_) { remaining.push(p); }
+  flushingPending = true;
+  try {
+    const { remaining, sent } = await window.TTOffline.flush(q, (p) =>
+      apiPost('/sessions', {
+        workoutId: p.workoutId, logs: p.logs, feedback: p.feedback || null,
+        clientActionId: p.clientActionId, finishedAt: p.finishedAt || p.queuedAt,
+      }));
+    lsSet(PENDING_KEY, remaining);
+    if (sent > 0) toast(sent === 1 ? 'Treino enviado ao servidor.' : sent + ' treinos enviados ao servidor.');
+  } finally {
+    flushingPending = false;
   }
-  lsSet(PENDING_KEY, remaining);
-  if (sent > 0) toast(sent === 1 ? 'Treino enviado ao servidor.' : sent + ' treinos enviados ao servidor.');
 }
+
+/* Cache do treino no aparelho (item 6): ao abrir o treino com internet,
+   guardamos ficha, exercícios, séries, reps e descanso. Sem internet, a
+   tela de execução abre daqui — o texto funciona, o vídeo pode não tocar. */
+const workoutCacheKey = wid => 'tt_workout_cache_' + wid;
+function cacheWorkout(w, exercises) {
+  if (!w || !w.id) return;
+  lsSet(workoutCacheKey(w.id), { workout: w, exercises: exercises || [], savedAt: Date.now() });
+}
+function loadCachedWorkout(wid) { return lsGet(workoutCacheKey(wid), null); }
+function cacheMyWorkouts(workouts) {
+  lsSet('tt_my_workouts', { workouts: workouts || [], savedAt: Date.now() });
+  (workouts || []).forEach(w => {
+    const prev = loadCachedWorkout(w.id);
+    cacheWorkout(w, prev ? prev.exercises : []);
+  });
+}
+function loadCachedMyWorkouts() {
+  const c = lsGet('tt_my_workouts', null);
+  return c && Array.isArray(c.workouts) ? c.workouts : [];
+}
+/* Perfil guardado no aparelho: sem internet o app abre já logado e mostra
+   o treino guardado, em vez de cair na tela de login. */
+function cacheUser(user) { if (user) lsSet('tt_user', user); }
+function loadCachedUser() { return lsGet('tt_user', null); }
 
 /* rascunho do montador: o treino em construção não se perde se a aba fechar */
 const BUILDER_DRAFT_KEY = 'tt_builder_draft';
@@ -370,6 +410,7 @@ function logout(silent) {
   assistantMsgs = [];
   state.token = null; state.user = null; state.exercises = []; state.students = [];
   localStorage.removeItem('tt_token');
+  lsDel('tt_user');
   renderChrome();
   if (!silent) toast('Você saiu da conta.');
   location.hash = '#/login';
@@ -411,6 +452,7 @@ function showLimitModal(msg) {
 const NAV_TRAINER = [
   { hash:'#/resumo', icon:'home', label:'Resumo' },
   { hash:'#/alunos', icon:'users', label:'Alunos' },
+  { hash:'#/lembretes', icon:'bell', label:'Lembretes' },
   { hash:'#/chat', icon:'chat', label:'Chat' },
   { hash:'#/assistente', icon:'bot', label:'Assistente' },
   { hash:'#/biblioteca', icon:'dumbbell', label:'Exercícios' },
@@ -430,6 +472,7 @@ const NAV_STUDENT = [
   { hash:'#/dieta', icon:'utensils', label:'Dieta' },
   { hash:'#/biblioteca', icon:'dumbbell', label:'Exercícios' },
   { hash:'#/evolucao', icon:'chart', label:'Evolução' },
+  { hash:'#/saude', icon:'heartPulse', label:'Saúde' },
   { hash:'#/anamnese', icon:'clipboard', label:'Anamnese' },
   { hash:'#/avaliacoes', icon:'clipboardCheck', label:'Avaliações' },
   { hash:'#/assinatura', icon:'star', label:'Assinatura' },
@@ -494,7 +537,15 @@ async function route() {
       // é preciso desembrulhar o usuário, senão nome, plano e dono somem.
       state.user = me.user || me;
       state.entitlement = me.entitlement || null;
-    } catch(e) { /* logout já feito no 401 */ return; }
+      cacheUser(state.user);
+    } catch(e) {
+      // Sem internet (erro de rede, sem status): abre com o perfil guardado
+      // no aparelho e o treino em cache. Sessão expirada (401) já fez logout.
+      const cached = !e.status ? loadCachedUser() : null;
+      if (!cached) return;
+      state.user = cached;
+      state.offlineBoot = true;
+    }
   }
   if (!state.user && page !== 'login') { location.hash = '#/login'; return; }
   if (state.user && page === 'login') { location.hash = isTrainer() ? '#/resumo' : '#/home'; return; }
@@ -519,7 +570,7 @@ async function route() {
     evolucao: renderEvolucao, avaliacoes: renderAvaliacoes, financeiro: renderFinanceiro,
     assinatura: renderAssinatura, assinaturas: renderAssinaturas, academia: renderAcademia,
     chat: renderChat, assistente: renderAssistente, ia: renderAI, dieta: renderDieta,
-    anamnese: renderAnamnese,
+    anamnese: renderAnamnese, lembretes: renderLembretes, saude: renderSaude,
   };
   const fn = pages[page] || renderLogin;
   try { await fn(parts[1]); } catch(e) { handleApiError(e); }
@@ -605,7 +656,7 @@ async function onLogin(e) {
   try {
     const data = await apiPost('/auth/login', { email, password });
     state.token = data.token; localStorage.setItem('tt_token', data.token);
-    state.user = data.user;
+    state.user = data.user; cacheUser(state.user);
     if (data.mustChangePassword) { renderChangePassword(true); return; }
     if (state.user.needsCpf && !isTrainer()) { renderCompleteCpf(); return; }
     try { state.subscription = await apiGet('/subscription'); } catch(_) {}
@@ -622,7 +673,7 @@ async function onRegisterTrainer(e) {
   try {
     const data = await apiPost('/auth/register-trainer', body);
     state.token = data.token; localStorage.setItem('tt_token', data.token);
-    state.user = data.user;
+    state.user = data.user; cacheUser(state.user);
     toast('Conta criada! Você tem 21 dias grátis. Depois, escolha seu plano para continuar.');
     location.hash = '#/resumo';
   } catch(err) { toast(err.message || 'Não foi possível criar a conta.', 'err'); }
@@ -847,7 +898,7 @@ async function renderAluno(id) {
   if (!isTrainer()) { location.hash = '#/home'; return; }
   if (!id) { location.hash = '#/alunos'; return; }
   view().innerHTML = `<h1>Aluno</h1><p class="muted">Carregando…</p>`;
-  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null, dietAdh = null, feedbacks = [], anamResp = [];
+  let s, workouts = [], evo = null, assessments = [], charges = [], ckData = null, dietAdh = null, feedbacks = [], anamResp = [], healthRecords = [];
   try {
     s = await apiGet('/students/' + id);
     [workouts, assessments] = await Promise.all([
@@ -860,6 +911,7 @@ async function renderAluno(id) {
     try { feedbacks = await apiGet('/feedback?studentId=' + id + '&limit=5'); } catch(_) {}
     try { anamResp = await apiGet('/anamnesis/responses?studentId=' + id); } catch(_) {}
     try { const fin = await apiGet('/finance'); charges = (fin.charges||[]).filter(c => String(c.studentId) === String(id)); } catch(_) {}
+    try { healthRecords = await apiGet('/health?studentId=' + id); } catch(_) {}
   } catch(e) { handleApiError(e); return; }
   const last = assessments[0]; // API devolve da mais nova para a mais antiga
   view().innerHTML = `
@@ -867,7 +919,7 @@ async function renderAluno(id) {
   <div class="card" style="margin-top:12px">
     <div style="display:flex;gap:14px;align-items:center">
       <div class="avatar" style="width:56px;height:56px;font-size:22px">${esc(initials(s.name))}</div>
-      <div class="grow"><h2>${esc(s.name)}</h2><div class="muted small">${esc(s.email||'')}</div>
+      <div class="grow"><h2>${esc(s.name)}</h2><div class="muted small">${esc(s.email||'')}${s.phone ? ' · WhatsApp ' + esc(fmtPhone(s.phone)) : ' · sem WhatsApp cadastrado (cadastre em Lembretes)'}</div>
       ${s.active === false ? '<span class="badge">Inativo</span>' : '<span class="badge badge-ok">Ativo</span>'}</div>
     </div>
     <div class="btn-row">
@@ -920,6 +972,12 @@ async function renderAluno(id) {
       : '<p class="muted small">Nenhuma anamnese enviada para este aluno.</p>'}
     <div class="btn-row"><a class="btn btn-ghost btn-sm" href="#/anamnese">${icon('clipboardCheck')} Modelos e envio</a></div>
   </div>
+  <h3 style="margin:16px 0 8px">Saúde e relógio</h3>
+  <div class="card">
+    ${healthRecords.length
+      ? healthRecords.slice(0, 7).map(r => `<div class="kv" style="align-items:flex-start"><span>${fmtDate(r.date + 'T12:00:00')}<br><span class="small muted">${esc(healthRecordText(r))}</span></span><b class="small muted">${r.origem === 'csv' ? 'arquivo' : r.origem === 'bluetooth' ? 'Bluetooth' : 'manual'}</b></div>`).join('')
+      : '<p class="muted small">Sem registros de saúde ainda. O aluno registra peso, passos, sono, batimentos e medidas na tela Saúde do app dele, ou importa o arquivo do relógio/balança.</p>'}
+  </div>
   <h3 style="margin:16px 0 8px">Cobranças</h3>
   <div class="card">
     ${charges.length === 0 ? '<p class="muted small">Nenhuma cobrança para este aluno.</p>'
@@ -960,6 +1018,517 @@ function chargeBadge(c) {
   if (overdue) return '<span class="badge badge-warn">Vencido</span>';
   return '<span class="badge">Pendente</span>';
 }
+
+/* ---------------- LEMBRETES (personal) ----------------
+   Lista automática de hoje com texto pronto. O envio no WhatsApp é de
+   1 toque do personal: abre o WhatsApp com a mensagem escrita. Envio
+   automático exigiria a API oficial paga do WhatsApp, que não temos —
+   a tela diz isso com todas as letras, sem fingir automação. */
+const REMINDER_KINDS = {
+  treino_hoje: { label: 'Treino de hoje', cls: 'badge-ok', icon: 'dumbbell' },
+  vencendo: { label: 'Vencendo', cls: 'badge-warn', icon: 'clock' },
+  vencido: { label: 'Vencido', cls: 'badge-red', icon: 'alert' },
+  sumido: { label: 'Aluno sumido', cls: 'badge-warn', icon: 'eye' },
+};
+function fmtPhone(phone) {
+  const d = String(phone || '').replace(/\D/g, '');
+  const local = d.startsWith('55') ? d.slice(2) : d;
+  if (local.length === 11) return `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7)}`;
+  if (local.length === 10) return `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6)}`;
+  return phone || '';
+}
+async function renderLembretes() {
+  if (!isTrainer()) { location.hash = '#/home'; return; }
+  view().innerHTML = `<h1>Lembretes</h1><p class="muted">Carregando…</p>`;
+  let data;
+  try { data = await apiGet('/reminders'); } catch(e) { handleApiError(e); return; }
+  const cfg = data.config || {};
+  const items = data.items || [];
+  const toggle = (id, label, desc, checked) => `
+    <label class="reminder-toggle" for="${id}">
+      <span><b>${label}</b><span class="small muted">${desc}</span></span>
+      <input type="checkbox" id="${id}" ${checked ? 'checked' : ''}>
+    </label>`;
+  view().innerHTML = `
+  <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-gold">${icon('bell')}</span>Lembretes de hoje</h1>
+  <p>Quem precisa de uma mensagem hoje, com o texto já pronto.</p></div></div>
+  <div class="offline-note">${icon('info')}<span><b>Como funciona:</b> toque em "Enviar no WhatsApp" e a conversa abre com a mensagem escrita — é só conferir e enviar. O envio é seu, de 1 toque: <b>não é automático</b>. Enviar sozinho pelo WhatsApp exige a API oficial paga e um acesso que ainda não temos. O aluno também recebe o aviso na caixa de avisos dentro do app.</span></div>
+  <div class="card">
+    <h3>O que lembrar</h3>
+    ${toggle('rc-treino', 'Treino de hoje', 'Aluno com treino pronto que ainda não treinou hoje', cfg.treinoHoje)}
+    ${toggle('rc-vencimento', 'Vencimento', 'Plano do Aluno e cobranças vencendo ou vencidos', cfg.vencimento)}
+    ${toggle('rc-sumido', 'Aluno sumido', 'Sem treino e sem check-in há vários dias', cfg.sumido)}
+    <div class="grid grid-2">
+      <div><label for="rc-venc-dias">Avisar vencimento com quantos dias de antecedência?</label>
+      <input id="rc-venc-dias" type="number" min="0" max="30" value="${cfg.vencimentoDias ?? 3}"></div>
+      <div><label for="rc-sumido-dias">Sumido depois de quantos dias sem atividade?</label>
+      <input id="rc-sumido-dias" type="number" min="1" max="60" value="${cfg.sumidoDias ?? 5}"></div>
+    </div>
+    <div class="btn-row"><button class="btn btn-sm" onclick="saveReminderConfig()">Salvar ajustes</button></div>
+    <p class="small muted" style="margin-top:10px">${esc(data.criterion || '')}</p>
+  </div>
+  <h3 class="section-title">${items.length} lembrete(s) para hoje</h3>
+  ${items.length === 0 ? `<div class="empty"><div class="big">${icon('checkCircle')}</div><h3>Nada para cobrar hoje</h3><p>Nenhum aluno com treino pendente, vencimento próximo ou sumido. Bom trabalho!</p></div>`
+  : items.map((it, i) => {
+    const meta = REMINDER_KINDS[it.kind] || REMINDER_KINDS.treino_hoje;
+    return `<div class="card reminder-card">
+      <div style="display:flex;gap:10px;align-items:flex-start">
+        <div class="avatar">${esc(initials(it.studentName))}</div>
+        <div class="grow"><div class="t" style="font-weight:800">${esc(it.studentName)}</div>
+        <div class="s small muted">${esc(it.detail)}</div></div>
+        <span class="badge ${meta.cls}">${icon(meta.icon)} ${meta.label}</span>
+      </div>
+      <p class="reminder-msg">${esc(it.message)}</p>
+      ${it.whatsappUrl ? `
+        <div class="btn-row">
+          <a class="btn btn-ok" style="flex:1" href="${esc(it.whatsappUrl)}" target="_blank" rel="noopener">${icon('chat')} Enviar no WhatsApp</a>
+          <button class="btn btn-ghost btn-sm" onclick="copyText(decodeURIComponent('${encodeURIComponent(it.message).replace(/'/g,'%27')}'),'Mensagem copiada!')">Copiar texto</button>
+        </div>
+        <details class="reminder-phone-edit"><summary class="small muted">WhatsApp ${esc(fmtPhone(it.phone))} · alterar número</summary>
+          <div class="phone-row"><input id="rem-phone-${i}" type="tel" inputmode="tel" value="${esc(fmtPhone(it.phone))}" placeholder="(31) 99999-8888">
+          <button class="btn btn-ghost btn-sm" onclick="saveReminderPhone('${it.studentId}','rem-phone-${i}')">Salvar</button></div>
+        </details>`
+      : `
+        <div class="offline-note" style="margin:12px 0 0">${icon('alert')}<span>Este aluno ainda não tem telefone cadastrado. Cadastre o WhatsApp dele para liberar o botão de envio.</span></div>
+        <div class="phone-row"><input id="rem-phone-${i}" type="tel" inputmode="tel" placeholder="WhatsApp do aluno: (31) 99999-8888">
+        <button class="btn btn-sm" onclick="saveReminderPhone('${it.studentId}','rem-phone-${i}')">Salvar telefone</button></div>
+        <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="copyText(decodeURIComponent('${encodeURIComponent(it.message).replace(/'/g,'%27')}'),'Mensagem copiada!')">Copiar texto</button></div>`}
+    </div>`;
+  }).join('')}`;
+}
+window.saveReminderConfig = async function() {
+  try {
+    await apiPut('/reminders/config', {
+      treinoHoje: $('#rc-treino').checked,
+      vencimento: $('#rc-vencimento').checked,
+      sumido: $('#rc-sumido').checked,
+      vencimentoDias: Number($('#rc-venc-dias').value),
+      sumidoDias: Number($('#rc-sumido-dias').value),
+    });
+    toast('Ajustes de lembretes salvos!');
+    route();
+  } catch(e) { handleApiError(e); }
+};
+window.saveReminderPhone = async function(studentId, inputId) {
+  const input = document.getElementById(inputId);
+  const phone = input ? input.value.trim() : '';
+  if (!phone) { toast('Digite o telefone do aluno com DDD.', 'err'); return; }
+  try {
+    await apiPost('/reminders/phone', { studentId, phone });
+    toast('Telefone salvo! Agora é só tocar em Enviar no WhatsApp.');
+    route();
+  } catch(e) { handleApiError(e); }
+};
+
+/* ---------------- SAÚDE E RELÓGIO (aluno) ----------------
+   Registro rápido + importação de arquivo + Bluetooth onde o navegador
+   permite. Leitura automática de Apple Health/Google Fit exige app
+   nativo nas lojas — a tela declara isso, sem prometer o que não há. */
+const HEALTH_METRICS = [
+  ['weightKg', 'Peso', 'kg'], ['steps', 'Passos', ''],
+  ['sleepHours', 'Sono', 'h'], ['heartRate', 'Batimentos', 'bpm'],
+];
+let healthMetric = 'weightKg';
+let healthOrigem = 'manual';
+function healthChartHtml(records, metric, unit) {
+  const pts = records.filter(r => r[metric] != null)
+    .slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id)
+    .slice(-30);
+  if (pts.length < 2) {
+    return '<p class="muted small">Registre em pelo menos 2 dias para ver o gráfico aqui.</p>';
+  }
+  const vals = pts.map(p => Number(p[metric]));
+  const min = Math.min(...vals), max = Math.max(...vals);
+  const span = (max - min) || 1;
+  const W = 320, H = 120, PAD = 14;
+  const x = i => PAD + (i / (pts.length - 1)) * (W - PAD * 2);
+  const y = v => H - PAD - ((v - min) / span) * (H - PAD * 2);
+  const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(Number(p[metric])).toFixed(1)}`).join(' ');
+  const fmt = v => String(v).replace('.', ',');
+  return `<svg class="health-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de ${esc(metric)}">
+    <polyline points="${line}" fill="none" stroke="var(--red-hi)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    ${pts.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(Number(p[metric])).toFixed(1)}" r="3.5" fill="var(--red-hi)"/>`).join('')}
+  </svg>
+  <div class="kv"><span>${fmtDate(pts[0].date)} · ${fmt(vals[0])}${unit}</span><b>${fmtDate(pts[pts.length - 1].date)} · ${fmt(vals[vals.length - 1])}${unit}</b></div>
+  <p class="small muted">Menor: ${fmt(min)}${unit} · Maior: ${fmt(max)}${unit} · ${pts.length} registro(s)</p>`;
+}
+function healthRecordText(r) {
+  const parts = [];
+  const fmt = v => String(v).replace('.', ',');
+  if (r.weightKg != null) parts.push(fmt(r.weightKg) + ' kg');
+  if (r.steps != null) parts.push(Number(r.steps).toLocaleString('pt-BR') + ' passos');
+  if (r.sleepHours != null) parts.push(fmt(r.sleepHours) + 'h de sono');
+  if (r.heartRate != null) parts.push(r.heartRate + ' bpm');
+  if (r.waistCm != null) parts.push('cintura ' + fmt(r.waistCm) + ' cm');
+  if (r.chestCm != null) parts.push('peito ' + fmt(r.chestCm) + ' cm');
+  if (r.armCm != null) parts.push('braço ' + fmt(r.armCm) + ' cm');
+  if (r.thighCm != null) parts.push('coxa ' + fmt(r.thighCm) + ' cm');
+  return parts.join(' · ');
+}
+const HEALTH_CSV_TEMPLATE = 'data;peso;passos;sono;batimentos;cintura;peito;braco;coxa\n27/12/2026;82,5;8500;7,5;68;84;102;38;60\n';
+async function renderSaude() {
+  if (isTrainer()) {
+    view().innerHTML = `<div class="empty"><div class="big">${icon('heartPulse')}</div>
+    <h3>Saúde é a tela do aluno</h3><p>O aluno registra peso, passos, sono e medidas aqui. Você vê os registros na ficha de cada aluno, em Alunos.</p>
+    <div class="btn-row" style="justify-content:center"><a class="btn" href="#/alunos">Ver alunos</a></div></div>`;
+    return;
+  }
+  view().innerHTML = `<h1>Saúde e relógio</h1><p class="muted">Carregando…</p>`;
+  let records = [];
+  try { records = await apiGet('/health'); } catch(e) { handleApiError(e); return; }
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+  const metric = HEALTH_METRICS.find(m => m[0] === healthMetric) || HEALTH_METRICS[0];
+  const btSupported = typeof navigator !== 'undefined' && !!navigator.bluetooth;
+  const field = (id, label, ph, step) => `<div><label for="${id}">${label}</label>
+    <input id="${id}" type="number" inputmode="decimal" min="0" step="${step || 'any'}" placeholder="${ph}"></div>`;
+  view().innerHTML = `
+  <div class="page-head"><div><h1 class="title-ico"><span class="ico-chip tone-green">${icon('heartPulse')}</span>Saúde e relógio</h1>
+  <p>Seu peso, passos, sono, batimentos e medidas — seu personal acompanha na sua ficha.</p></div></div>
+  <div class="card">
+    <h3>Registrar hoje</h3>
+    <p class="small muted">Preencha só o que você mediu. Leva menos de 1 minuto.</p>
+    <form id="health-form">
+      <label for="h-date">Data</label><input id="h-date" type="date" value="${today}" max="${today}">
+      <div class="grid grid-2">
+        ${field('h-weight', 'Peso (kg)', 'Ex.: 82,5', '0.1')}
+        ${field('h-steps', 'Passos no dia', 'Ex.: 8500', '1')}
+        ${field('h-sleep', 'Sono (horas)', 'Ex.: 7,5', '0.1')}
+        ${field('h-heart', 'Batimentos (bpm)', 'Ex.: 68', '1')}
+        ${field('h-waist', 'Cintura (cm)', 'Ex.: 84', '0.1')}
+        ${field('h-chest', 'Peito (cm)', 'Ex.: 102', '0.1')}
+        ${field('h-arm', 'Braço (cm)', 'Ex.: 38', '0.1')}
+        ${field('h-thigh', 'Coxa (cm)', 'Ex.: 60', '0.1')}
+      </div>
+      <div class="btn-row"><button class="btn btn-block" type="submit">${icon('check')} Salvar registro</button></div>
+    </form>
+  </div>
+  <div class="card">
+    <h3>Seu gráfico</h3>
+    <div class="mood-row" style="margin-top:10px">${HEALTH_METRICS.map(m =>
+      `<button type="button" class="chip ${m[0] === healthMetric ? 'active' : ''}" onclick="setHealthMetric('${m[0]}')">${m[1]}</button>`).join('')}</div>
+    <div style="margin-top:12px">${healthChartHtml(records, metric[0], metric[2])}</div>
+  </div>
+  <div class="card">
+    <h3 class="title-ico"><span class="ico-chip tone-info" style="width:38px;height:38px;border-radius:12px">${icon('download')}</span>Importar arquivo (CSV)</h3>
+    <p class="small muted" style="margin-top:8px">Seu relógio, balança ou aplicativo exporta um arquivo CSV? Importe aqui. Aceita separador <b>;</b> ou <b>,</b>, com ou sem cabeçalho. Exemplo de linha:</p>
+    <pre class="health-example">data;peso;passos;sono;batimentos
+27/12/2026;82,5;8500;7,5;68</pre>
+    <div class="btn-row">
+      <button class="btn btn-ghost btn-sm" onclick="downloadHealthTemplate()">${icon('download')} Baixar modelo</button>
+    </div>
+    <label for="h-csv-file">Arquivo CSV</label>
+    <input id="h-csv-file" type="file" accept=".csv,text/csv,text/plain">
+    <label for="h-csv-text">Ou cole o conteúdo aqui</label>
+    <textarea id="h-csv-text" rows="4" placeholder="data;peso;passos;sono;batimentos&#10;27/12/2026;82,5;8500;7,5;68"></textarea>
+    <div class="btn-row"><button class="btn btn-sm" onclick="importHealthCsv()">Importar</button></div>
+    <div id="h-csv-report"></div>
+  </div>
+  <div class="card">
+    <h3 class="title-ico"><span class="ico-chip tone-violet" style="width:38px;height:38px;border-radius:12px">${icon('bluetooth')}</span>Relógio ou balança Bluetooth</h3>
+    ${btSupported
+      ? `<p class="small muted" style="margin-top:8px">Conecte um sensor de batimentos ou balança Bluetooth: o valor lido preenche o formulário acima e você confere antes de salvar.</p>
+         <div class="btn-row"><button class="btn btn-ghost btn-sm" onclick="connectHealthBluetooth()">${icon('bluetooth')} Conectar Bluetooth</button></div>
+         <p class="small muted" id="h-bt-status"></p>`
+      : `<p class="small muted" style="margin-top:8px">Este navegador não permite conectar Bluetooth por aqui (comum no iPhone). Sem problema: registre na mão ou importe o arquivo — a tela funciona do mesmo jeito.</p>`}
+  </div>
+  <div class="offline-note">${icon('info')}<span><b>Para ser transparente:</b> ler sozinho os dados do Apple Health ou do Google Fit exige um aplicativo nativo nas lojas, que ainda não temos. Hoje é registro rápido aqui, importação de arquivo e Bluetooth onde o navegador permite.</span></div>
+  <h3 class="section-title">Histórico</h3>
+  ${records.length === 0 ? `<div class="empty"><div class="big">${icon('heartPulse')}</div><h3>Nenhum registro ainda</h3><p>Registre seu peso de hoje para começar a acompanhar.</p></div>`
+  : records.slice(0, 30).map(r => `<div class="card" style="padding:14px 18px">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div><b>${fmtDate(r.date + 'T12:00:00')}</b>
+        <span class="badge">${r.origem === 'csv' ? 'arquivo' : r.origem === 'bluetooth' ? 'Bluetooth' : 'manual'}</span>
+        <div class="small muted" style="margin-top:4px">${esc(healthRecordText(r))}</div></div>
+        <button class="icon-btn" aria-label="Apagar registro" onclick="deleteHealthRecord('${r.id}')">${icon('x')}</button>
+      </div></div>`).join('')}`;
+  $('#health-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const num = id => { const v = $(id).value; return v === '' ? null : Number(String(v).replace(',', '.')); };
+    try {
+      await apiPost('/health', {
+        date: $('#h-date').value, origem: healthOrigem,
+        weightKg: num('#h-weight'), steps: num('#h-steps'),
+        sleepHours: num('#h-sleep'), heartRate: num('#h-heart'),
+        waistCm: num('#h-waist'), chestCm: num('#h-chest'),
+        armCm: num('#h-arm'), thighCm: num('#h-thigh'),
+      });
+      healthOrigem = 'manual';
+      toast('Registro de saúde salvo!');
+      route();
+    } catch(err) { handleApiError(err); }
+  });
+}
+window.setHealthMetric = function(metric) { healthMetric = metric; route(); };
+window.deleteHealthRecord = function(id) {
+  confirmModal('Apagar registro', 'Apagar este registro de saúde? Não dá para desfazer.',
+    'Apagar', async () => {
+      try { await apiDel('/health/' + id); toast('Registro apagado.'); route(); }
+      catch(e) { handleApiError(e); }
+    });
+};
+window.downloadHealthTemplate = function() {
+  const blob = new Blob([HEALTH_CSV_TEMPLATE], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'modelo-saude-tt-training.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('Modelo baixado! Preencha e importe aqui.');
+};
+window.importHealthCsv = async function() {
+  const file = $('#h-csv-file').files && $('#h-csv-file').files[0];
+  let csv = $('#h-csv-text').value.trim();
+  if (file) { try { csv = await file.text(); } catch(_) {} }
+  if (!csv) { toast('Escolha o arquivo CSV ou cole o conteúdo.', 'err'); return; }
+  try {
+    const r = await apiPost('/health/import', { csv });
+    const report = $('#h-csv-report');
+    const detail = (r.skippedDetail || []).slice(0, 5)
+      .map(s => `Linha ${s.line}: ${esc(s.reason)}`).join('<br>');
+    if (report) report.innerHTML = `<div class="offline-note" style="margin-top:12px">${icon('checkCircle')}<span>
+      <b>Importação pronta:</b> ${r.imported} registro(s) novo(s)${r.updated ? `, ${r.updated} atualizado(s)` : ''}, ${r.skipped} linha(s) ignorada(s).
+      ${detail ? '<br>' + detail : ''}</span></div>`;
+    toast('Arquivo importado!');
+    setTimeout(() => route(), 1600);
+  } catch(e) { handleApiError(e); }
+};
+window.connectHealthBluetooth = async function() {
+  const status = $('#h-bt-status');
+  const say = msg => { if (status) status.textContent = msg; };
+  if (!navigator.bluetooth) { say('Este navegador não permite Bluetooth aqui.'); return; }
+  try {
+    say('Procurando aparelho Bluetooth… escolha seu relógio ou balança na lista.');
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: ['heart_rate'] }, { services: ['weight_scale'] }],
+      optionalServices: ['heart_rate', 'weight_scale'],
+    });
+    const server = await device.gatt.connect();
+    let connected = false;
+    try {
+      const svc = await server.getPrimaryService('heart_rate');
+      const ch = await svc.getCharacteristic('heart_rate_measurement');
+      await ch.startNotifications();
+      connected = true;
+      say('Conectado a ' + (device.name || 'sensor de batimentos') + '. Lendo batimentos…');
+      ch.addEventListener('characteristicvaluechanged', ev => {
+        const v = ev.target.value;
+        const flags = v.getUint8(0);
+        const bpm = (flags & 1) ? v.getUint16(1, true) : v.getUint8(1);
+        const input = $('#h-heart');
+        if (input && bpm) { input.value = bpm; healthOrigem = 'bluetooth'; say('Batimentos lidos: ' + bpm + ' bpm. Confira e toque em Salvar registro.'); }
+      });
+    } catch(_) { /* sem serviço de batimentos: tenta balança */ }
+    try {
+      const svc = await server.getPrimaryService('weight_scale');
+      const ch = await svc.getCharacteristic('weight_measurement');
+      await ch.startNotifications();
+      connected = true;
+      say('Conectado a ' + (device.name || 'balança') + '. Suba na balança…');
+      ch.addEventListener('characteristicvaluechanged', ev => {
+        const v = ev.target.value;
+        const flags = v.getUint8(0);
+        const raw = v.getUint16(1, true);
+        const kg = (flags & 1) ? raw * 0.01 * 0.453592 : raw * 0.005;
+        const input = $('#h-weight');
+        if (input && kg > 0) { input.value = kg.toFixed(1); healthOrigem = 'bluetooth'; say('Peso lido: ' + kg.toFixed(1).replace('.', ',') + ' kg. Confira e toque em Salvar registro.'); }
+      });
+    } catch(_) { /* sem balança */ }
+    if (!connected) say('Conectou, mas não achei batimentos nem peso nesse aparelho. Registre na mão ou importe o arquivo.');
+  } catch(e) {
+    say('Não foi possível conectar (' + (e && e.name === 'NotFoundError' ? 'nenhum aparelho escolhido' : 'Bluetooth indisponível ou recusado') + '). A tela continua funcionando: registre na mão ou importe o arquivo.');
+  }
+};
+
+/* ---------------- VÍDEO PRÓPRIO DO PERSONAL ----------------
+   O personal envia o próprio vídeo do exercício (MP4/WebM até 20 MB,
+   cerca de 60 segundos). Vale só para ele e os alunos dele. O aluno
+   baixa com um toque (nunca sozinho) e o vídeo fica guardado neste
+   aparelho (Cache Storage): sem internet ele toca de verdade aqui
+   dentro. Vídeo do YouTube continua precisando de internet. */
+const OWN_VIDEO_CACHE = 'tt-videos-v1';
+const OWN_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+const fmtMB = bytes => (Number(bytes || 0) / 1048576).toFixed(1).replace('.', ',') + ' MB';
+function ownVideoTrainerId() {
+  return isTrainer() ? state.user.id : state.user.trainerId;
+}
+function ownVideoCacheKey(exerciseId, updatedAt) {
+  return '/tt-own-video/' + ownVideoTrainerId() + '/' + exerciseId +
+    '?v=' + encodeURIComponent(updatedAt || '');
+}
+async function cachedOwnVideo(exerciseId, updatedAt) {
+  try {
+    if (!window.caches) return null;
+    const cache = await caches.open(OWN_VIDEO_CACHE);
+    const hit = await cache.match(ownVideoCacheKey(exerciseId, updatedAt));
+    if (hit) return await hit.blob();
+    // Sem a versão exata (ex.: app reabriu offline sem os metadados),
+    // qualquer cópia guardada deste exercício serve para tocar.
+    const prefix = '/tt-own-video/' + ownVideoTrainerId() + '/' + exerciseId;
+    for (const req of await cache.keys()) {
+      if (new URL(req.url).pathname === prefix) {
+        const found = await cache.match(req);
+        if (found) return await found.blob();
+      }
+    }
+    return null;
+  } catch(_) { return null; }
+}
+async function fetchOwnVideoBlob(exerciseId, onProgress) {
+  const res = await fetch(API + '/exercise-videos/' + exerciseId + '/file', {
+    headers: state.token ? { Authorization: 'Bearer ' + state.token } : {},
+  });
+  if (!res.ok) {
+    let msg = 'Não foi possível baixar o vídeo.';
+    try { const d = await res.json(); msg = d.message || msg; } catch(_) {}
+    throw new Error(msg);
+  }
+  const total = Number(res.headers.get('Content-Length')) || 0;
+  if (!res.body || !res.body.getReader) return res.blob();
+  const reader = res.body.getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    if (onProgress) onProgress(received, total);
+  }
+  return new Blob(chunks, { type: res.headers.get('Content-Type') || 'video/mp4' });
+}
+async function downloadOwnVideo(ex, onProgress) {
+  const existing = await cachedOwnVideo(ex.id, ex.ownVideo && ex.ownVideo.updatedAt);
+  if (existing) return existing;
+  const blob = await fetchOwnVideoBlob(ex.id, onProgress);
+  if (window.caches) {
+    const cache = await caches.open(OWN_VIDEO_CACHE);
+    // Apaga versão antiga do mesmo exercício para não gastar espaço à toa.
+    const keys = await cache.keys();
+    const prefix = '/tt-own-video/' + ownVideoTrainerId() + '/' + ex.id;
+    for (const req of keys) {
+      if (new URL(req.url).pathname === prefix) await cache.delete(req);
+    }
+    await cache.put(ownVideoCacheKey(ex.id, ex.ownVideo && ex.ownVideo.updatedAt),
+      new Response(blob, { headers: { 'Content-Type': blob.type || 'video/mp4' } }));
+  }
+  return blob;
+}
+function ownVideoBoxHtml(ex, boxId) {
+  const size = ex.ownVideo ? fmtMB(ex.ownVideo.sizeBytes) : '';
+  return `<div class="own-video" id="${boxId}">
+    <div class="own-video-head">${icon('play')}<span><b>Vídeo do seu personal</b>
+    <span class="small muted">${size}${ex.ownVideo && ex.ownVideo.durationSeconds ? ' · ' + Math.round(ex.ownVideo.durationSeconds) + 's' : ''} · baixa uma vez e toca sem internet</span></span></div>
+    <button class="btn btn-block" onclick="playOwnVideo('${ex.id}','${boxId}')">${icon('play')} Assistir vídeo do personal</button>
+    <p class="small muted own-video-status" id="${boxId}-status"></p>
+  </div>`;
+}
+window.playOwnVideo = async function(exerciseId, boxId) {
+  const box = document.getElementById(boxId);
+  const status = document.getElementById(boxId + '-status');
+  const say = msg => { if (status) status.textContent = msg; };
+  try {
+    const ex = state.exercises.find(x => String(x.id) === String(exerciseId)) || { id: exerciseId, ownVideo: {} };
+    let blob = await cachedOwnVideo(exerciseId, ex.ownVideo && ex.ownVideo.updatedAt);
+    if (blob) say('Tocando do aparelho, sem gastar internet.');
+    else if (!navigator.onLine) {
+      say('Este vídeo ainda não foi baixado neste aparelho e você está sem internet. Com internet, toque em "Baixar treino para usar sem internet".');
+      toast('Vídeo não baixado ainda. Baixe com internet para tocar offline.', 'err');
+      return;
+    } else {
+      say('Baixando o vídeo do personal para este aparelho…');
+      blob = await downloadOwnVideo({ ...ex, id: exerciseId }, (got, total) => {
+        if (total) say('Baixando… ' + Math.round(got / total * 100) + '% (' + fmtMB(got) + ' de ' + fmtMB(total) + ')');
+      });
+      say('Baixado! Da próxima vez toca sem internet.');
+    }
+    const url = URL.createObjectURL(blob);
+    if (box) {
+      box.innerHTML = `<video class="own-video-player" src="${url}" controls autoplay playsinline preload="auto"></video>
+        <p class="small muted">Vídeo do seu personal, guardado neste aparelho — toca sem internet.</p>`;
+      const v = box.querySelector('video');
+      if (v) v.play().catch(() => {});
+    }
+  } catch(e) {
+    say(e.message || 'Não foi possível carregar o vídeo.');
+    toast(e.message || 'Não foi possível carregar o vídeo.', 'err');
+  }
+};
+window.deleteOwnVideoDownloads = async function() {
+  try {
+    if (window.caches) await caches.delete(OWN_VIDEO_CACHE);
+    toast('Downloads de vídeo apagados deste aparelho.');
+    route();
+  } catch(_) { toast('Não foi possível apagar os downloads.', 'err'); }
+};
+/* Upload do personal: valida tipo, tamanho e duração na tela antes de
+   enviar; o servidor valida de novo. */
+window.uploadOwnVideo = async function(exerciseId) {
+  const input = document.getElementById('own-video-file');
+  const status = document.getElementById('own-video-upload-status');
+  const btn = document.getElementById('own-video-upload-btn');
+  const say = msg => { if (status) status.textContent = msg; };
+  const file = input && input.files && input.files[0];
+  if (!file) { say('Escolha o arquivo de vídeo primeiro.'); return; }
+  if (!['video/mp4', 'video/webm'].includes(file.type)) {
+    say('Formato não aceito: envie um vídeo MP4 ou WebM (o formato que a câmera do celular grava).');
+    toast('Formato não aceito. Envie MP4 ou WebM.', 'err');
+    return;
+  }
+  if (file.size > OWN_VIDEO_MAX_BYTES) {
+    say('Vídeo muito grande (' + fmtMB(file.size) + '). O limite é 20 MB: grave um vídeo mais curto (cerca de 60 segundos) ou diminua a qualidade da câmera.');
+    toast('Vídeo maior que 20 MB.', 'err');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    say('Conferindo o vídeo…');
+    const duration = await new Promise(resolve => {
+      const v = document.createElement('video');
+      const url = URL.createObjectURL(file);
+      const done = val => { URL.revokeObjectURL(url); resolve(val); };
+      v.preload = 'metadata';
+      v.onloadedmetadata = () => done(Number.isFinite(v.duration) ? v.duration : null);
+      v.onerror = () => done(null);
+      setTimeout(() => done(null), 8000);
+      v.src = url;
+    });
+    if (duration != null && duration > 90) {
+      say('Vídeo longo demais (' + Math.round(duration) + 's). Grave um vídeo curto, de cerca de 60 segundos (máximo 90), para o aluno baixar sem gastar muita internet.');
+      toast('Vídeo longo demais.', 'err');
+      return;
+    }
+    say('Enviando ' + fmtMB(file.size) + '… não feche esta tela.');
+    const dataBase64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const r = await apiPost('/exercise-videos', {
+      exerciseId, mime: file.type, dataBase64, durationSeconds: duration,
+    });
+    state.exercises = [];
+    toast(r.message || 'Vídeo próprio salvo!');
+    route();
+  } catch(e) {
+    say(e.message || 'Não foi possível enviar o vídeo.');
+    handleApiError(e);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+window.removeOwnVideo = function(exerciseId) {
+  confirmModal('Remover vídeo próprio',
+    'Remover seu vídeo deste exercício? Ele volta ao vídeo padrão para você e seus alunos. Quem já baixou continua com a cópia no aparelho até apagar os downloads.',
+    'Remover', async () => {
+      try {
+        const r = await apiDel('/exercise-videos/' + exerciseId);
+        state.exercises = [];
+        toast(r.message || 'Vídeo removido.');
+        route();
+      } catch(e) { handleApiError(e); }
+    });
+};
 
 /* ---------------- BIBLIOTECA ---------------- */
 let libQuery = '', libGroup = '';
@@ -1019,16 +1588,34 @@ async function renderExercicio(id) {
   view().innerHTML = `<h1>Exercício</h1><p class="muted">Carregando…</p>`;
   let ex;
   try { ex = await apiGet('/exercises/' + id); } catch(e) { handleApiError(e); return; }
+  if (!state.exercises.some(x => String(x.id) === String(ex.id))) state.exercises.push(ex);
   const embed = ytEmbed(ex);
   view().innerHTML = `
   <a href="#/biblioteca" class="back-link">${icon('chevronLeft')} Voltar para a biblioteca</a>
   <h1 style="margin-top:12px">${esc(ex.name)}</h1>
-  <p><span class="badge">${esc(ex.group||'')}</span> <span class="badge">${esc(ex.type||'')}</span> ${ex.shorts ? '<span class="badge">Shorts</span>' : ''}</p>
-  ${embed ? `<div class="video-wrap"><iframe src="${embed}" title="${esc(ex.videoTitle||ex.name)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`
+  <p><span class="badge">${esc(ex.group||'')}</span> <span class="badge">${esc(ex.type||'')}</span> ${ex.shorts ? '<span class="badge">Shorts</span>' : ''} ${ex.ownVideo ? '<span class="badge badge-ok">Vídeo do personal</span>' : ''}</p>
+  ${ex.ownVideo ? ownVideoBoxHtml(ex, 'own-video-exercicio')
+    : embed ? `<div class="video-wrap"><iframe src="${embed}" title="${esc(ex.videoTitle||ex.name)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>
+      <p class="small muted">Vídeo do YouTube: precisa de internet para tocar.${isTrainer() ? ' Envie seu próprio vídeo abaixo e ele passa a tocar até sem internet para seus alunos.' : ''}</p>`
     : '<div class="card muted">Vídeo indisponível para este exercício.</div>'}
-  <p class="credit">Vídeo: <b>${esc(ex.videoTitle||ex.name)}</b><br>Canal: <b>${esc(ex.channel||'—')}</b>${ex.youtubeUrl ? ` · <a href="${esc(ex.youtubeUrl)}" target="_blank" rel="noopener">abrir no YouTube</a>` : ''}</p>
-  ${isTrainer() ? `<div class="btn-row">
-      <button class="btn btn-ghost" onclick="openSwapVideo('${ex.id}')">Trocar vídeo</button>
+  ${ex.ownVideo ? '' : `<p class="credit">Vídeo: <b>${esc(ex.videoTitle||ex.name)}</b><br>Canal: <b>${esc(ex.channel||'—')}</b>${ex.youtubeUrl ? ` · <a href="${esc(ex.youtubeUrl)}" target="_blank" rel="noopener">abrir no YouTube</a>` : ''}</p>`}
+  ${isTrainer() ? `
+  <div class="card">
+    <h3 class="title-ico"><span class="ico-chip" style="width:38px;height:38px;border-radius:12px">${icon('play')}</span>Seu vídeo neste exercício</h3>
+    <p class="small muted" style="margin-top:8px">${ex.ownVideo
+      ? 'Seu vídeo já está valendo para você e seus alunos, no lugar do vídeo padrão. O aluno baixa uma vez e ele <b>toca sem internet</b> no aparelho dele.'
+      : 'Grave você fazendo o exercício e envie aqui: ele substitui o vídeo padrão na sua página e na dos seus alunos, e o aluno pode baixar para <b>tocar sem internet</b>.'}
+      Limite: <b>MP4 ou WebM, até 20 MB</b>, cerca de <b>60 segundos</b> como referência (máximo 90).</p>
+    <label for="own-video-file">${ex.ownVideo ? 'Trocar por outro vídeo' : 'Arquivo de vídeo do celular'}</label>
+    <input id="own-video-file" type="file" accept="video/mp4,video/webm">
+    <p class="small muted" id="own-video-upload-status"></p>
+    <div class="btn-row">
+      <button class="btn btn-sm" id="own-video-upload-btn" onclick="uploadOwnVideo('${ex.id}')">${icon('download')} ${ex.ownVideo ? 'Enviar novo vídeo' : 'Enviar meu vídeo'}</button>
+      ${ex.ownVideo ? `<button class="btn btn-ghost btn-sm" onclick="removeOwnVideo('${ex.id}')">Remover meu vídeo</button>` : ''}
+    </div>
+  </div>
+  <div class="btn-row">
+      <button class="btn btn-ghost" onclick="openSwapVideo('${ex.id}')">Trocar vídeo do YouTube</button>
       <a class="btn" href="#/montador?addExercise=${ex.id}">Adicionar ao treino</a>
     </div>` : ''}`;
 }
@@ -2067,6 +2654,42 @@ window.dietCheckin = async function(mealIndex, status) {
   } catch(e) { handleApiError(e); }
 };
 
+/* Caixa de avisos do aluno: mesmos gatilhos dos lembretes do personal,
+   gerados no servidor sem duplicar no mesmo dia. A notificação do
+   navegador (Notification API) só avisa com o app aberto/recente — sem
+   prometer push garantido com o app fechado. */
+window.markNoticesRead = async function() {
+  try { await apiPost('/notices/read', {}); route(); }
+  catch(e) { handleApiError(e); }
+};
+window.askNotificationPermission = async function() {
+  if (typeof Notification === 'undefined') {
+    toast('Este navegador não tem notificação por aqui. Os avisos continuam nesta tela.', 'err');
+    return;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') {
+      toast('Notificação permitida neste aparelho!');
+      new Notification('TT Training', { body: 'Pronto! Avisos de treino e vencimento aparecem aqui quando você abrir o app.' });
+    } else {
+      toast('Notificação não permitida. Os avisos continuam na tela inicial do app.', 'err');
+    }
+    route();
+  } catch(_) { toast('Não foi possível pedir a permissão agora.', 'err'); }
+};
+function maybeNotifyNotices(notices) {
+  try {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const unread = (notices || []).filter(n => !n.read);
+    if (!unread.length) return;
+    const key = 'tt_notice_notified_' + unread.map(n => n.id).join('-');
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, '1');
+    new Notification('TT Training — ' + unread[0].title, { body: unread[0].body });
+  } catch(_) {}
+}
+
 /* ---------------- HOME DO ALUNO ---------------- */
 async function renderHomeAluno() {
   view().innerHTML = `<div class="skel" style="height:150px;margin-bottom:14px"></div>
@@ -2074,17 +2697,29 @@ async function renderHomeAluno() {
   <div class="grid grid-2"><div class="skel" style="height:84px"></div><div class="skel" style="height:84px"></div></div>`;
   let workouts = [], sessions = [], evo = null;
   const sid = state.user.id;
+  let offlineHome = false;
   try {
-    workouts = await apiGet('/workouts?studentId=' + sid).catch(()=>[]);
-    sessions = await apiGet('/sessions?studentId=' + sid).catch(()=>[]);
-    try { evo = await apiGet('/evolution/' + sid); } catch(_) {}
-  } catch(e) { handleApiError(e); }
+    workouts = await apiGet('/workouts?studentId=' + sid);
+    cacheMyWorkouts(workouts);
+  } catch(_) {
+    // Sem internet: mostra os treinos guardados no aparelho.
+    workouts = loadCachedMyWorkouts();
+    offlineHome = workouts.length > 0;
+  }
+  sessions = await apiGet('/sessions?studentId=' + sid).catch(()=>[]);
+  try { evo = await apiGet('/evolution/' + sid); } catch(_) {}
   let ck = null;
   try { ck = await apiGet('/checkins?studentId=' + sid); } catch(_) {}
   let stuSub = null;
   try { stuSub = await apiGet('/student/subscription'); } catch(_) {}
   let anamPending = [];
   try { anamPending = (await apiGet('/anamnesis/responses')).filter(r => r.status === 'pending'); } catch(_) {}
+  let notices = [], noticesUnread = 0;
+  try {
+    const nd = await apiGet('/notices');
+    notices = nd.notices || []; noticesUnread = nd.unread || 0;
+  } catch(_) {}
+  maybeNotifyNotices(notices);
   const today = workouts[0];
   const records = evoRecords(evo);
   const totalSets = today ? (today.items||[]).reduce((n, it) => n + (Number(it.sets)||0), 0) : 0;
@@ -2095,6 +2730,17 @@ async function renderHomeAluno() {
   ${state.user.needsCpf ? `<div class="card" style="border-color:#E50914"><h3>Complete seu CPF</h3><p class="small muted">Agora cada conta é identificada pelo CPF (uma conta por CPF). Complete para assinar o Plano do Aluno ou comprar ficha. ${CPF_NOTICE}</p><div class="btn-row"><button class="btn btn-sm" onclick="renderCompleteCpf()">Completar CPF</button></div></div>` : ''}
   ${anamPending.length ? `<div class="card" style="border-color:rgba(255,46,62,.45)"><h3 class="title-ico"><span class="ico-chip">${icon('clipboardCheck')}</span>Anamnese para responder</h3><p class="small muted" style="margin-top:6px">Seu personal enviou: ${anamPending.map(r => esc(r.templateName)).join(', ')}. Leva menos de 2 minutos.</p><div class="btn-row"><a class="btn btn-sm" href="#/anamnese">Responder agora</a></div></div>` : ''}
   ${pendingSync > 0 ? `<div class="offline-note">${icon('clock')}<span>${pendingSync} treino(s) concluído(s) sem internet — será(ão) enviado(s) ao seu personal quando a conexão voltar.</span></div>` : ''}
+  ${offlineHome ? `<div class="offline-note">${icon('wifiOff')}<span>Sem internet: mostrando os treinos guardados neste aparelho. O treino em texto funciona; os vídeos podem não tocar.</span></div>` : ''}
+  ${notices.length ? `<div class="card" style="border-color:rgba(255,176,32,.45)">
+    <h3 class="title-ico"><span class="ico-chip tone-gold" style="width:38px;height:38px;border-radius:12px">${icon('bell')}</span>Avisos${noticesUnread ? ` (${noticesUnread} novo(s))` : ''}</h3>
+    ${notices.slice(0, 5).map(n => `<div class="notice-item"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><b>${esc(n.title)}${n.read ? '' : ' <span class="badge badge-warn">novo</span>'}</b><span class="small muted" style="flex-shrink:0">${fmtDate(n.date + 'T12:00:00')}</span></div><p class="small muted" style="margin-top:3px">${esc(n.body)}</p></div>`).join('')}
+    <div class="btn-row">
+      ${noticesUnread ? '<button class="btn btn-ghost btn-sm" onclick="markNoticesRead()">Marcar como lidos</button>' : ''}
+      ${typeof Notification !== 'undefined' && Notification.permission !== 'granted'
+        ? '<button class="btn btn-ghost btn-sm" onclick="askNotificationPermission()">Permitir notificação neste aparelho</button>' : ''}
+    </div>
+    <p class="small muted" style="margin-top:8px">A notificação do navegador avisa quando você abre o app. Não é uma promessa de aviso com o app fechado — para isso seria preciso um serviço de push, que ainda não temos.</p>
+  </div>` : ''}
   ${today ? `<div class="hero-workout">
       <div class="hero-eyebrow">Treino de hoje</div>
       <h2>${esc(today.name)}</h2>
@@ -2138,18 +2784,33 @@ async function renderHomeAluno() {
 async function renderExecucao(workoutId) {
   view().innerHTML = `<h1>Treino</h1><p class="muted">Carregando…</p>`;
   let w;
+  let offlineExec = false;
+  let cachedExercises = [];
   try {
     w = await apiGet('/workouts/' + workoutId);
     await loadExercises();
-  } catch(e) { handleApiError(e); return; }
-  const exById = Object.fromEntries(state.exercises.map(x => [String(x.id), x]));
+    // Guarda ficha + exercícios usados neste aparelho para abrir offline.
+    const needed = new Set((w.items || []).map(it => String(it.exerciseId)));
+    cacheWorkout(w, state.exercises.filter(x => needed.has(String(x.id))));
+  } catch(e) {
+    const cached = loadCachedWorkout(workoutId);
+    if (!cached || !cached.workout) { handleApiError(e); return; }
+    w = cached.workout;
+    cachedExercises = cached.exercises || [];
+    offlineExec = true;
+  }
+  const exById = Object.fromEntries(
+    [...cachedExercises, ...state.exercises].map(x => [String(x.id), x]));
   state.exec = {
     workoutId: w.id, studentId: w.studentId || state.user.id,
+    clientActionId: window.TTOffline.newActionId(),
     items: (w.items||[]).map(it => ({ ...it, sets: Array.from({length: it.sets||3}, () => ({ reps: it.reps, loadKg: '', done: false })) })),
   };
   // Rascunho salvo no aparelho: se o aluno saiu no meio do treino (ou ficou
   // sem internet), as séries já feitas voltam marcadas — nada se perde.
+  // O id da ação também volta: concluir e reenviar não duplica no servidor.
   const draft = loadExecDraft(w.id);
+  if (draft && draft.clientActionId) state.exec.clientActionId = draft.clientActionId;
   if (draft && Array.isArray(draft.items) && draft.items.length === state.exec.items.length) {
     state.exec.items.forEach((it, i) => {
       const d = draft.items[i];
@@ -2157,11 +2818,30 @@ async function renderExecucao(workoutId) {
       it.sets.forEach((s, j) => { const ds = d.sets[j]; if (ds) { s.reps = ds.reps; s.loadKg = ds.loadKg; s.done = !!ds.done; } });
     });
   }
+  saveExecDraft();
   const totalSets = state.exec.items.reduce((n,i)=>n+i.sets.length,0);
+  // Vídeos próprios do personal neste treino: baixáveis para tocar offline.
+  const ownVideoExercises = [...new Map(state.exec.items
+    .map(it => exById[String(it.exerciseId)])
+    .filter(ex => ex && ex.ownVideo)
+    .map(ex => [String(ex.id), ex])).values()];
+  state.exec.ownVideoExercises = ownVideoExercises;
+  const ownVideoTotal = ownVideoExercises.reduce((n, ex) => n + (ex.ownVideo.sizeBytes || 0), 0);
   view().innerHTML = `
   <a href="#/home" class="back-link">${icon('chevronLeft')} Voltar</a>
   <h1 style="margin-top:12px">${esc(w.name)}</h1>
   <p class="muted small">${state.exec.items.length} exercícios · ${totalSets} séries no total</p>
+  ${offlineExec || !navigator.onLine ? `<div class="offline-note" style="margin-top:12px">${icon('wifiOff')}<span>Sem internet: treino em texto funciona. Vídeo do YouTube pode não tocar; <b>vídeo do seu personal já baixado toca normalmente</b>. Marque as séries e conclua — tudo fica guardado neste aparelho e envia sozinho quando a internet voltar.</span></div>` : ''}
+  ${ownVideoExercises.length ? `<div class="card" style="border-color:rgba(43,217,107,.4)">
+    <h3 class="title-ico"><span class="ico-chip tone-green" style="width:38px;height:38px;border-radius:12px">${icon('download')}</span>Vídeos do seu personal</h3>
+    <p class="small muted" style="margin-top:8px">${ownVideoExercises.length} vídeo(s) próprio(s) neste treino · <b>${fmtMB(ownVideoTotal)}</b> no total. Baixe com internet (de preferência no Wi-Fi) e eles tocam sem internet. Nada baixa sozinho: só quando você tocar.</p>
+    <p class="small" id="own-video-download-status">Conferindo o que já está neste aparelho…</p>
+    <div class="progress" style="margin-top:8px"><i id="own-video-download-bar" style="width:0%"></i></div>
+    <div class="btn-row">
+      <button class="btn btn-sm" id="own-video-download-btn" onclick="downloadWorkoutVideos()">${icon('download')} Baixar treino para usar sem internet (${fmtMB(ownVideoTotal)})</button>
+      <button class="btn btn-ghost btn-sm" onclick="deleteOwnVideoDownloads()">Apagar downloads</button>
+    </div>
+  </div>` : ''}
   <div class="progress"><i id="exec-progress" style="width:0%"></i></div>
   <p class="small muted"><span id="exec-done-count">0</span> de ${totalSets} séries concluídas</p>
   <div id="exec-items">
@@ -2170,8 +2850,9 @@ async function renderExecucao(workoutId) {
     const embed = ytEmbed(ex);
     return `<div class="card" id="exec-item-${i}">
       <h3>${i+1}. ${esc(ex.name)}</h3>
-      <p class="small muted">${esc(ex.group||'')} · ${esc(ex.type||'')} · Vídeo: ${esc(ex.channel||'—')}</p>
-      ${embed ? `<div class="video-wrap"><iframe src="${embed}" title="${esc(ex.videoTitle||ex.name)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>` : ''}
+      <p class="small muted">${esc(ex.group||'')} · ${esc(ex.type||'')} · ${ex.ownVideo ? 'Vídeo do seu personal' : 'Vídeo: ' + esc(ex.channel||'—') + ' (YouTube, precisa de internet)'}</p>
+      ${ex.ownVideo ? ownVideoBoxHtml(ex, 'own-video-exec-' + i)
+        : embed ? `<div class="video-wrap"><iframe src="${embed}" title="${esc(ex.videoTitle||ex.name)}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>` : ''}
       ${it.sets.map((s, j) => `<div class="set-row${s.done ? ' set-done' : ''}" id="set-${i}-${j}">
           <span class="set-label">Série ${j+1}</span>
           <input type="number" min="0" placeholder="reps" value="${s.reps}" onchange="updateExecSet(${i},${j},'reps',this.value)">
@@ -2179,12 +2860,18 @@ async function renderExecucao(workoutId) {
           <button class="btn btn-sm${s.done ? ' btn-ok' : ''}" style="min-width:86px" onclick="toggleExecSet(${i},${j})">${s.done ? 'Feita ✓' : 'Concluir'}</button>
         </div>`).join('')}
       <div class="timer-box">
+        <div class="timer-label">${icon('clock')} Descanso</div>
         <div class="timer" id="timer-${i}">--:--</div>
         <div class="timer-btns">
-          <button class="btn btn-ghost btn-sm" onclick="startRest(${it.restSeconds||60}, ${i})">Descansar ${it.restSeconds||60}s</button>
-          <button class="btn btn-ghost btn-sm" onclick="startRest(30, ${i})">30s</button>
+          <button class="btn btn-sm" onclick="startRest(${it.restSeconds||60}, ${i})">Descansar ${it.restSeconds||60}s</button>
           <button class="btn btn-ghost btn-sm" onclick="startRest(60, ${i})">60s</button>
-          <button class="btn btn-ghost btn-sm" onclick="stopRest()">Parar</button>
+          <button class="btn btn-ghost btn-sm" onclick="startRest(90, ${i})">90s</button>
+          <button class="btn btn-ghost btn-sm" onclick="startRest(120, ${i})">120s</button>
+        </div>
+        <div class="timer-btns">
+          <button class="btn btn-ghost btn-sm" onclick="addRestSeconds(30)">+30s</button>
+          <button class="btn btn-ghost btn-sm" onclick="restartRest()">Reiniciar</button>
+          <button class="btn btn-ghost btn-sm" onclick="skipRest()">Pular</button>
         </div>
       </div>
     </div>`; }).join('')}
@@ -2194,7 +2881,57 @@ async function renderExecucao(workoutId) {
   </div>`;
   updateExecProgress();
   resumeTimer();
+  refreshOwnVideoDownloadStatus();
 }
+/* Mostra quanto dos vídeos do personal já está guardado neste aparelho. */
+async function refreshOwnVideoDownloadStatus() {
+  const status = document.getElementById('own-video-download-status');
+  const bar = document.getElementById('own-video-download-bar');
+  if (!status || !state.exec || !state.exec.ownVideoExercises) return;
+  const list = state.exec.ownVideoExercises;
+  let downloaded = 0, downloadedBytes = 0;
+  for (const ex of list) {
+    const blob = await cachedOwnVideo(ex.id, ex.ownVideo.updatedAt);
+    if (blob) { downloaded += 1; downloadedBytes += blob.size; }
+  }
+  const total = list.reduce((n, ex) => n + (ex.ownVideo.sizeBytes || 0), 0);
+  if (bar) bar.style.width = (total ? Math.round(downloadedBytes / total * 100) : 0) + '%';
+  status.textContent = downloaded === list.length
+    ? 'Pronto: ' + downloaded + ' de ' + list.length + ' vídeo(s) guardado(s) neste aparelho (' + fmtMB(downloadedBytes) + '). Tocam sem internet.'
+    : downloaded + ' de ' + list.length + ' vídeo(s) neste aparelho (' + fmtMB(downloadedBytes) + ' de ' + fmtMB(total) + '). Toque em baixar para guardar o restante.';
+}
+window.downloadWorkoutVideos = async function() {
+  const list = (state.exec && state.exec.ownVideoExercises) || [];
+  const status = document.getElementById('own-video-download-status');
+  const bar = document.getElementById('own-video-download-bar');
+  const btn = document.getElementById('own-video-download-btn');
+  if (!list.length) return;
+  if (!navigator.onLine) {
+    toast('Sem internet agora. Conecte e toque em baixar de novo.', 'err');
+    return;
+  }
+  const total = list.reduce((n, ex) => n + (ex.ownVideo.sizeBytes || 0), 0);
+  let doneBytes = 0;
+  if (btn) btn.disabled = true;
+  try {
+    for (const ex of list) {
+      const already = await cachedOwnVideo(ex.id, ex.ownVideo.updatedAt);
+      if (already) { doneBytes += already.size; continue; }
+      await downloadOwnVideo(ex, (got) => {
+        const pct = total ? Math.round((doneBytes + got) / total * 100) : 0;
+        if (bar) bar.style.width = pct + '%';
+        if (status) status.textContent = 'Baixando ' + ex.name + '… ' + pct + '% (' + fmtMB(doneBytes + got) + ' de ' + fmtMB(total) + ')';
+      });
+      doneBytes += ex.ownVideo.sizeBytes || 0;
+    }
+    toast('Treino baixado! Os vídeos do seu personal tocam sem internet.');
+  } catch(e) {
+    toast(e.message || 'O download parou. Toque em baixar para continuar.', 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+    refreshOwnVideoDownloadStatus();
+  }
+};
 window.updateExecSet = function(i, j, field, value) {
   state.exec.items[i].sets[j][field] = field === 'loadKg' ? value : Number(value);
   saveExecDraft();
@@ -2233,46 +2970,81 @@ function beep() {
     });
   } catch(_) {}
 }
-window.startRest = function(seconds, itemIdx) {
-  stopRest();
+/* Cronômetro de descanso grande e simples, pelo horário real: guardamos
+   o instante de término, então trocar de tela/app, bloquear o celular ou
+   perder a internet não atrasa nem adianta. Ao terminar: som + vibração
+   quando o aparelho permite. */
+function timerDisplay(itemIdx, text) {
   const el = document.getElementById('timer-' + itemIdx);
-  if (!el) return;
-  // Guarda o instante de término (relógio), não um contador em memória:
-  // trocar de app, bloquear a tela ou perder a internet não para o descanso.
-  const endAt = Date.now() + seconds * 1000;
-  persistTimer(endAt, itemIdx, state.exec ? state.exec.workoutId : null, seconds);
-  const tick = () => {
-    const left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-    const m = Math.floor(left/60), s = left%60;
-    el.textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-    if (left <= 0) {
-      stopRest(); beep();
-      if (navigator.vibrate) navigator.vibrate([200,100,200]);
-      toast('Descanso terminado! Bora pra próxima série.');
-      el.textContent = '--:--';
-      return;
-    }
-  };
-  tick();
-  state.timer = { interval: setInterval(tick, 1000) };
+  if (el) el.textContent = text;
+}
+function finishRest(itemIdx) {
+  stopRest();
+  timerDisplay(itemIdx, '00:00');
+  beep();
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  toast('Descanso terminado! Bora pra próxima série.');
+}
+function tickRest() {
+  const t = state.timer;
+  if (!t) return;
+  const left = window.TTOffline.timerLeftSeconds(t.endAt, Date.now());
+  timerDisplay(t.itemIdx, window.TTOffline.formatClock(left));
+  if (left <= 0) finishRest(t.itemIdx);
+}
+window.startRest = function(seconds, itemIdx) {
+  const total = Math.max(1, Math.round(Number(seconds) || 60));
+  if (state.timer && state.timer.interval) clearInterval(state.timer.interval);
+  const endAt = Date.now() + total * 1000;
+  persistTimer(endAt, itemIdx, state.exec ? state.exec.workoutId : null, total);
+  state.timer = { endAt, itemIdx, seconds: total, interval: setInterval(tickRest, 250) };
+  tickRest();
+};
+window.addRestSeconds = function(extra) {
+  const t = state.timer;
+  if (!t) { toast('Comece um descanso primeiro, depois some o tempo.', 'err'); return; }
+  t.endAt += extra * 1000;
+  t.seconds += extra;
+  persistTimer(t.endAt, t.itemIdx, state.exec ? state.exec.workoutId : null, t.seconds);
+  tickRest();
+  toast('+' + extra + ' segundos de descanso.');
+};
+window.restartRest = function() {
+  const t = state.timer;
+  if (!t) { toast('Comece um descanso primeiro para reiniciar.', 'err'); return; }
+  window.startRest(t.seconds, t.itemIdx);
+};
+window.skipRest = function() {
+  const t = state.timer;
+  if (!t) return;
+  const itemIdx = t.itemIdx;
+  stopRest();
+  timerDisplay(itemIdx, '--:--');
+  toast('Descanso pulado. Bora pra próxima série!');
 };
 /* Ao voltar para a tela de execução, retoma um descanso que estava correndo. */
 function resumeTimer() {
+  if (state.timer) { tickRest(); return; }
   const t = readPersistedTimer();
   if (!t || !state.exec || String(t.workoutId) !== String(state.exec.workoutId)) return;
-  const left = Math.ceil((t.endAt - Date.now()) / 1000);
+  const left = window.TTOffline.timerLeftSeconds(t.endAt, Date.now());
   if (left <= 0) {
     clearPersistedTimer();
     toast('Seu descanso terminou enquanto você estava fora.');
     return;
   }
   window.startRest(left, t.itemIdx);
+  if (state.timer && t.seconds) state.timer.seconds = t.seconds;
 }
 window.stopRest = function() {
   if (state.timer && state.timer.interval) clearInterval(state.timer.interval);
   state.timer = null;
   clearPersistedTimer();
 };
+/* Voltou para o app: recalcula na hora pelo relógio (e apita se já acabou). */
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.timer) tickRest();
+});
 /* Feedback pós-treino: nota 1-5, esforço 1-10 e comentário — vai junto da
    sessão (inclusive na fila offline) e o personal vê na ficha do aluno. */
 let fbRating = 0, fbEffort = 0;
@@ -2319,7 +3091,13 @@ window.submitFinish = async function(mode) {
     }
   }
   closeModal();
-  const payload = { workoutId: state.exec.workoutId, logs, feedback };
+  // Id único da ação: se a resposta se perder e a fila reenviar, o
+  // servidor reconhece o mesmo id e não grava o treino duas vezes.
+  const payload = {
+    workoutId: state.exec.workoutId, logs, feedback,
+    clientActionId: state.exec.clientActionId || window.TTOffline.newActionId(),
+    finishedAt: new Date().toISOString(),
+  };
   try {
     await apiPost('/sessions', payload);
     stopRest();
