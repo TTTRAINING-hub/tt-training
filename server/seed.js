@@ -319,6 +319,26 @@ CREATE INDEX IF NOT EXISTS idx_mp_payments_request
 CREATE INDEX IF NOT EXISTS idx_mp_payments_student
   ON mercado_pago_payments (student_id, status);
 
+CREATE TABLE IF NOT EXISTS trainer_mercado_pago_payments (
+  id ${ID()},
+  request_id INTEGER NOT NULL REFERENCES subscription_requests(id),
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  external_reference TEXT UNIQUE NOT NULL,
+  preference_id TEXT,
+  payment_id TEXT UNIQUE,
+  checkout_url TEXT,
+  status TEXT NOT NULL DEFAULT 'created',
+  amount_cents INTEGER NOT NULL,
+  fee_cents INTEGER,
+  net_cents INTEGER,
+  method TEXT,
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()} NOT NULL,
+  approved_at ${TS()}
+);
+CREATE INDEX IF NOT EXISTS idx_trainer_mp_payments_request
+  ON trainer_mercado_pago_payments (request_id, status);
+
 CREATE TABLE IF NOT EXISTS muse_payment_nonces (
   nonce TEXT PRIMARY KEY,
   created_at ${TS()} NOT NULL
