@@ -31,7 +31,7 @@ const PLANS = {
     features: [
       'Até 25 alunos ativos',
       'Catálogo completo: 504 exercícios em vídeo',
-      'IA que monta treino e IA que monta dieta',
+      'IA que ajuda você, personal, a montar treino e dieta',
       'Assistente TT, dieta, chat e check-in',
       'Financeiro com cobranças',
     ],
@@ -47,7 +47,7 @@ const PLANS = {
       'Até 60 alunos ativos',
       'Tudo do Essencial',
       'Catálogo completo: 504 exercícios em vídeo',
-      'IA que monta treino e IA que monta dieta',
+      'IA que ajuda você, personal, a montar treino e dieta',
     ],
   },
   academia: {
