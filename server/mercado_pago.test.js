@@ -104,3 +104,37 @@ test('monta preferência do plano do personal com valor certo', () => {
   assert.match(pref.items[0].title, /Plano Pro do personal/);
   assert.equal(pref.metadata.kind, 'trainer_pro');
 });
+
+test('monta Pix transparente com QR dentro do app', () => {
+  const body = mp.buildPixPayment({
+    request: { id: 3, plan: 'essencial', amount_cents: 3900 },
+    payer: { name: 'Flavio Teste', email: 'f@teste.local', cpf: '52998224725' },
+    externalReference: 'tt-trainer-request-3-x',
+    baseUrl: 'https://tt-training.onrender.com',
+  });
+  assert.equal(body.payment_method_id, 'pix');
+  assert.equal(body.transaction_amount, 39);
+  assert.equal(body.payer.identification.type, 'CPF');
+});
+
+test('cartão é cobrança única, sem recorrência, e pode salvar no customer', () => {
+  const body = mp.buildCardPayment({
+    request: { id: 4, kind: 'plano', amount_cents: 2990 },
+    payer: { name: 'Aluno Teste', email: 'a@teste.local' },
+    externalReference: 'tt-student-request-4-x',
+    baseUrl: 'https://tt-training.onrender.com',
+    cardToken: 'token-do-navegador',
+    paymentMethodId: 'visa',
+    customerId: 'cust-1',
+  });
+  assert.equal(body.token, 'token-do-navegador');
+  assert.equal(body.installments, 1);
+  assert.deepEqual(body.payer, { type: 'customer', id: 'cust-1' });
+  assert.equal(body.auto_recurring, undefined);
+});
+
+test('public key é separada do access token', () => {
+  assert.equal(mp.publicKey({ MERCADO_PAGO_PUBLIC_KEY: 'APP_USR-publica' }), 'APP_USR-publica');
+  assert.equal(mp.canChargeDirect({ MERCADO_PAGO_ACCESS_TOKEN: 'x' }), true);
+  assert.equal(mp.canChargeDirect({}), false);
+});
