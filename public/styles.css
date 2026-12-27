@@ -630,3 +630,36 @@ input[type=checkbox]{accent-color:var(--red)}
 .pay-saved{display:flex;gap:10px;align-items:center;padding:12px;border:1px solid var(--border);border-radius:14px;margin-bottom:8px;cursor:pointer}
 .pay-save{display:flex;gap:10px;align-items:flex-start;margin:12px 0;cursor:pointer}
 .pay-save input,.pay-saved input{width:20px;height:20px;flex:none;margin-top:2px}
+
+/* Lembretes, saúde, vídeo próprio e cronômetro (2026-12-27) */
+.reminder-toggle{display:flex;justify-content:space-between;align-items:center;gap:14px;
+  padding:13px 0;border-bottom:1px solid var(--border);cursor:pointer;text-transform:none;letter-spacing:0}
+.reminder-toggle b{display:block;font-size:15px;color:var(--text)}
+.reminder-toggle .small{display:block;margin-top:2px;font-weight:500}
+.reminder-toggle input{width:26px;height:26px;flex-shrink:0;padding:0}
+.reminder-card .grow{min-width:0}
+.reminder-msg{background:rgba(43,217,107,.08);border:1px solid rgba(43,217,107,.3);
+  border-radius:var(--r-md);padding:12px 14px;margin-top:12px;font-size:14.5px;line-height:1.55}
+.phone-row{display:flex;gap:8px;margin-top:12px;align-items:stretch}
+.phone-row input{flex:1;min-width:0}
+.phone-row .btn{flex-shrink:0}
+.reminder-phone-edit{margin-top:12px}
+.reminder-phone-edit summary{cursor:pointer;padding:6px 0}
+.health-chart{width:100%;height:auto;display:block;background:rgba(255,255,255,.025);
+  border:1px solid var(--border);border-radius:var(--r-md);padding:6px}
+.health-example{background:rgba(255,255,255,.04);border:1px solid var(--border);
+  border-radius:var(--r-md);padding:12px;margin-top:10px;font-size:13px;overflow-x:auto;white-space:pre}
+.own-video{margin-top:12px;background:rgba(43,217,107,.06);
+  border:1px solid rgba(43,217,107,.35);border-radius:var(--r-lg);padding:14px}
+.own-video-head{display:flex;gap:10px;align-items:flex-start;margin-bottom:12px;color:#5CEB8F}
+.own-video-head .ico{width:24px;height:24px;margin-top:2px}
+.own-video-head b{color:var(--text);display:block}
+.own-video-head .small{display:block;margin-top:2px}
+.own-video-status{margin-top:8px;min-height:18px}
+.own-video-player{width:100%;max-height:70vh;border-radius:var(--r-md);background:#000;display:block}
+.timer-label{display:flex;align-items:center;justify-content:center;gap:6px;
+  font-size:11px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--faint)}
+.timer-label .ico{width:15px;height:15px}
+.timer{font-size:64px}
+@media (max-width:480px){.timer{font-size:56px}.phone-row{flex-wrap:wrap}.phone-row .btn{flex:1}}
+.notice-item{padding:11px 0;border-bottom:1px solid var(--border);text-align:left}
