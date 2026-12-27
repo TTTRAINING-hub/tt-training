@@ -34,6 +34,8 @@ const assistantLlm = require('./assistant_llm');
 const aiWorkout = require('./ai_workout');
 const aiDiet = require('./ai_diet');
 const diet = require('./diet');
+const reminders = require('./reminders');
+const health = require('./health');
 
 const router = express.Router();
 
@@ -164,6 +166,7 @@ function studentPublic(s, self = false) {
     trainerId: s.trainer_id,
     name: s.name,
     email: s.email,
+    phone: s.phone || null,
     role: 'student',
     mustChangePassword: toBool(s.must_change_password),
     active: toBool(s.active),
@@ -700,7 +703,7 @@ async function loadOverrides(trainerId) {
   return map;
 }
 
-function applyOverride(exercise, override) {
+function applyOverride(exercise, override, ownVideo) {
   const out = exercisePublic(exercise);
   if (override) {
     out.youtubeUrl = override.youtube_url || out.youtubeUrl;
@@ -708,7 +711,31 @@ function applyOverride(exercise, override) {
     out.videoTitle = override.video_title || out.videoTitle;
     out.hasCustomVideo = true;
   }
+  // Vídeo próprio do personal (arquivo enviado por ele): substitui o
+  // padrão na página dele e dos alunos dele, e pode ser baixado para
+  // tocar sem internet. Só metadados aqui — os bytes vão na rota do arquivo.
+  out.ownVideo = ownVideo || null;
   return out;
+}
+
+// Metadados dos vídeos próprios de um personal, por exercise_id.
+async function loadOwnVideos(trainerId) {
+  const rows = await query(
+    `SELECT exercise_id, mime, size_bytes, duration_seconds, updated_at, created_at
+     FROM exercise_videos WHERE trainer_id = $1`,
+    [trainerId]
+  );
+  const map = {};
+  for (const r of rows) {
+    map[r.exercise_id] = {
+      exerciseId: r.exercise_id,
+      mime: r.mime,
+      sizeBytes: Number(r.size_bytes),
+      durationSeconds: r.duration_seconds == null ? null : Number(r.duration_seconds),
+      updatedAt: r.updated_at || r.created_at,
+    };
+  }
+  return map;
 }
 
 // GET /api/exercises?group=&q= — catálogo + exercícios próprios do personal,
@@ -736,7 +763,8 @@ router.get('/exercises', requireAuth, async (req, res, next) => {
     sql += ' ORDER BY group_name, name';
     const rows = await query(sql, params);
     const overrides = await loadOverrides(trainerId);
-    return res.json(rows.map((e) => applyOverride(e, overrides[e.id])));
+    const ownVideos = await loadOwnVideos(trainerId);
+    return res.json(rows.map((e) => applyOverride(e, overrides[e.id], ownVideos[e.id])));
   } catch (err) {
     return next(err);
   }
@@ -750,7 +778,8 @@ router.get('/exercises/:id', requireAuth, async (req, res, next) => {
     const trainerId =
       req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
     const overrides = await loadOverrides(trainerId);
-    return res.json(applyOverride(exercise, overrides[exercise.id]));
+    const ownVideos = await loadOwnVideos(trainerId);
+    return res.json(applyOverride(exercise, overrides[exercise.id], ownVideos[exercise.id]));
   } catch (err) {
     return next(err);
   }
@@ -801,6 +830,156 @@ router.put('/exercises/:id/video', requireAuth, requireTrainer, async (req, res,
     }
     const overrides = await loadOverrides(req.auth.userId);
     return res.json(applyOverride(exercise, overrides[exercise.id]));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- vídeo próprio
+// O personal envia o próprio vídeo do exercício (MP4/WebM até 20 MB,
+// cerca de 60 segundos como referência). Vale só para ele e os alunos
+// dele, substituindo o vídeo padrão — igual ao override de YouTube, mas
+// o arquivo pode ser baixado pelo aluno e toca sem internet.
+// Os bytes ficam no banco (base64): é o armazenamento durável atual sem
+// custo novo. Disco do Render gratuito não garante permanência após
+// deploy/reinício, então arquivo em disco sumiria sem aviso.
+const OWN_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+const OWN_VIDEO_MIMES = { 'video/mp4': 'mp4', 'video/webm': 'webm' };
+
+function sniffVideoKind(buf) {
+  if (!buf || buf.length < 12) return null;
+  // WebM/Matroska: cabeçalho EBML 1A 45 DF A3.
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
+  // MP4/MOV: caixa "ftyp" nos bytes 4-7.
+  if (buf.toString('ascii', 4, 8) === 'ftyp') return 'mp4';
+  return null;
+}
+
+// De quem é o vídeo que este usuário pode ver: personal vê o dele; aluno
+// vê o do personal dele. Nunca o de outro personal.
+function ownVideoTrainerId(req) {
+  return req.auth.userType === 'trainer' ? req.auth.userId : req.auth.user.trainer_id;
+}
+
+// POST /api/exercise-videos {exerciseId, mime, dataBase64, durationSeconds}
+router.post('/exercise-videos', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { exerciseId, mime, dataBase64, durationSeconds } = req.body || {};
+    if (!exerciseId || !dataBase64) {
+      return bad(res, 400, 'VALIDATION', 'Escolha o arquivo de vídeo para enviar.');
+    }
+    const kind = OWN_VIDEO_MIMES[String(mime || '').toLowerCase()];
+    if (!kind) {
+      return bad(res, 400, 'VALIDATION',
+        'Formato não aceito. Envie um vídeo MP4 ou WebM (o formato que a câmera do celular grava).');
+    }
+    const exercise = await get('SELECT * FROM exercises WHERE id = $1', [exerciseId]);
+    if (!exercise) return bad(res, 404, 'NOT_FOUND', 'Exercício não encontrado.');
+    let buf;
+    try {
+      buf = Buffer.from(String(dataBase64), 'base64');
+    } catch (_) {
+      return bad(res, 400, 'VALIDATION', 'Não consegui ler esse arquivo. Tente enviar de novo.');
+    }
+    if (!buf.length) {
+      return bad(res, 400, 'VALIDATION', 'O arquivo veio vazio. Escolha o vídeo de novo.');
+    }
+    if (buf.length > OWN_VIDEO_MAX_BYTES) {
+      return bad(res, 413, 'FILE_TOO_LARGE',
+        `Vídeo muito grande (${(buf.length / 1048576).toFixed(1).replace('.', ',')} MB). O limite é 20 MB: grave um vídeo mais curto (cerca de 60 segundos) ou diminua a qualidade da câmera.`);
+    }
+    if (sniffVideoKind(buf) !== kind) {
+      return bad(res, 400, 'VALIDATION',
+        'Esse arquivo não parece um vídeo MP4/WebM de verdade. Confira o arquivo e tente de novo.');
+    }
+    const duration = durationSeconds == null ? null : Number(durationSeconds);
+    if (duration != null && (!Number.isFinite(duration) || duration < 0 || duration > 90)) {
+      return bad(res, 400, 'VALIDATION',
+        'Vídeo longo demais. Grave um vídeo curto, de cerca de 60 segundos (máximo 90), para o aluno baixar sem gastar muita internet.');
+    }
+    const at = nowIso();
+    await run(
+      `INSERT INTO exercise_videos
+         (trainer_id, exercise_id, mime, size_bytes, duration_seconds, data_base64, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (trainer_id, exercise_id) DO UPDATE SET
+         mime = EXCLUDED.mime, size_bytes = EXCLUDED.size_bytes,
+         duration_seconds = EXCLUDED.duration_seconds,
+         data_base64 = EXCLUDED.data_base64, updated_at = EXCLUDED.updated_at`,
+      [req.auth.userId, exercise.id, mime, buf.length, duration, buf.toString('base64'), at, at]
+    );
+    const ownVideos = await loadOwnVideos(req.auth.userId);
+    return res.status(201).json({
+      ok: true,
+      message: 'Vídeo próprio salvo! Ele já vale para você e seus alunos, e pode ser baixado para tocar sem internet.',
+      ownVideo: ownVideos[exercise.id],
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/exercise-videos — metadados dos vídeos próprios visíveis
+// (personal: os dele; aluno: os do personal dele).
+router.get('/exercise-videos', requireAuth, async (req, res, next) => {
+  try {
+    const map = await loadOwnVideos(ownVideoTrainerId(req));
+    return res.json(Object.values(map));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/exercise-videos/:exerciseId/file — o arquivo, com auth e
+// suporte a Range (toca bem no celular e permite baixar em partes).
+router.get('/exercise-videos/:exerciseId/file', requireAuth, async (req, res, next) => {
+  try {
+    const row = await get(
+      `SELECT mime, size_bytes, data_base64 FROM exercise_videos
+       WHERE trainer_id = $1 AND exercise_id = $2`,
+      [ownVideoTrainerId(req), req.params.exerciseId]
+    );
+    if (!row) {
+      return bad(res, 404, 'NOT_FOUND', 'Este exercício não tem vídeo próprio do seu personal.');
+    }
+    const buf = Buffer.from(row.data_base64, 'base64');
+    const total = buf.length;
+    res.setHeader('Content-Type', row.mime);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    const range = req.headers.range;
+    const m = range ? /^bytes=(\d*)-(\d*)$/.exec(String(range).trim()) : null;
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      let start = m[1] === '' ? total - Number(m[2]) : Number(m[1]);
+      let end = m[1] === '' || m[2] === '' ? total - 1 : Number(m[2]);
+      start = Math.max(0, start);
+      end = Math.min(total - 1, end);
+      if (start > end || start >= total) {
+        res.setHeader('Content-Range', `bytes */${total}`);
+        return res.status(416).end();
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', end - start + 1);
+      return res.end(buf.subarray(start, end + 1));
+    }
+    res.setHeader('Content-Length', total);
+    return res.end(buf);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/exercise-videos/:exerciseId — personal remove o vídeo
+// próprio e o exercício volta ao vídeo padrão.
+router.delete('/exercise-videos/:exerciseId', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const r = await run(
+      'DELETE FROM exercise_videos WHERE trainer_id = $1 AND exercise_id = $2',
+      [req.auth.userId, req.params.exerciseId]
+    );
+    if (!r.changes) return bad(res, 404, 'NOT_FOUND', 'Este exercício não tem vídeo próprio seu.');
+    return res.json({ ok: true, message: 'Vídeo próprio removido. O exercício voltou ao vídeo padrão.' });
   } catch (err) {
     return next(err);
   }
@@ -1111,13 +1290,45 @@ function feedbackPublic(f) {
 }
 
 // POST /api/sessions — aluno registra um treino concluído, com os logs.
+// Offline (2026-12-27): o aparelho manda clientActionId (id único da ação
+// na fila local). Reenvio com o mesmo id devolve a sessão já gravada, sem
+// duplicar treino nem logs — é o que permite sincronizar sem medo.
 router.post('/sessions', requireAuth, async (req, res, next) => {
   try {
     if (req.auth.userType !== 'student') {
       return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno registra a sessão de treino.');
     }
-    const { workoutId, logs, feedback } = req.body || {};
+    const { workoutId, logs, feedback, clientActionId, finishedAt } = req.body || {};
     if (!workoutId) return bad(res, 400, 'VALIDATION', 'Informe o treino (workoutId).');
+    const actionId = clientActionId ? String(clientActionId).slice(0, 80) : null;
+    if (actionId) {
+      const existing = await get(
+        'SELECT * FROM sessions WHERE client_action_id = $1',
+        [actionId]
+      );
+      if (existing) {
+        if (Number(existing.student_id) !== Number(req.auth.userId)) {
+          return bad(res, 409, 'CONFLICT', 'Este registro já foi enviado por outra conta.');
+        }
+        const existingLogs = await query(
+          'SELECT * FROM session_logs WHERE session_id = $1 ORDER BY id',
+          [existing.id]
+        );
+        return res.json({
+          id: existing.id,
+          studentId: existing.student_id,
+          workoutId: existing.workout_id,
+          startedAt: existing.started_at,
+          finishedAt: existing.finished_at,
+          duplicated: true,
+          logs: existingLogs.map((l) => ({
+            id: l.id, exerciseId: l.exercise_id, setNumber: l.set_number,
+            reps: l.reps, loadKg: l.load_kg,
+          })),
+          feedback: null,
+        });
+      }
+    }
     const fb = normalizeFeedback(feedback);
     if (fb === 'INVALID') {
       return bad(res, 400, 'VALIDATION', 'Feedback inválido: nota de 1 a 5 e esforço de 1 a 10.');
@@ -1127,12 +1338,17 @@ router.post('/sessions', requireAuth, async (req, res, next) => {
       [workoutId, req.auth.userId]
     );
     if (!workout) return bad(res, 404, 'NOT_FOUND', 'Treino não encontrado.');
-    const startedAt = nowIso();
+    // Treino concluído sem internet guarda a hora real em que terminou.
+    const finished = finishedAt && !Number.isNaN(Date.parse(finishedAt))
+      && Date.parse(finishedAt) <= Date.now() + 5 * 60000
+      ? new Date(finishedAt).toISOString()
+      : nowIso();
+    const startedAt = finished;
     const sessionId = await withTransaction(async (tx) => {
       const inserted = await tx.run(
-        `INSERT INTO sessions (student_id, workout_id, started_at, finished_at)
-         VALUES ($1,$2,$3,$4) RETURNING id`,
-        [req.auth.userId, workout.id, startedAt, startedAt]
+        `INSERT INTO sessions (student_id, workout_id, started_at, finished_at, client_action_id)
+         VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        [req.auth.userId, workout.id, startedAt, startedAt, actionId]
       );
       const id = inserted.lastID;
       for (const log of Array.isArray(logs) ? logs : []) {
@@ -2369,6 +2585,397 @@ router.get('/assessments', requireAuth, async (req, res, next) => {
       [targetStudentId]
     );
     return res.json(rows.map(assessmentPublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- lembretes
+// Central de lembretes do personal + caixa de avisos do aluno (2026-12-27).
+// Gatilhos em reminders.js (puro/testável). Envio no WhatsApp é de 1 toque
+// do personal (link wa.me com texto pronto) — envio automático exigiria a
+// API oficial paga do WhatsApp, que não temos. Nada é enviado sozinho.
+
+// Data 'AAAA-MM-DD' no fuso de São Paulo (o "hoje" do aluno/personal).
+function spDateStr(value) {
+  const d = value ? new Date(value) : new Date();
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(d);
+}
+
+async function loadReminderConfig(trainerId) {
+  const row = await get(
+    'SELECT * FROM reminder_settings WHERE trainer_id = $1',
+    [trainerId]
+  );
+  if (!row) return { ...reminders.DEFAULT_CONFIG };
+  return reminders.normalizeConfig({
+    treinoHoje: row.treino_hoje,
+    vencimento: row.vencimento,
+    sumido: row.sumido,
+    vencimentoDias: row.vencimento_dias,
+    sumidoDias: row.sumido_dias,
+  });
+}
+
+// Alunos do personal enriquecidos para os gatilhos (ver reminders.js).
+async function loadReminderStudents(trainerId, today) {
+  const students = await query(
+    'SELECT * FROM students WHERE trainer_id = $1 ORDER BY name',
+    [trainerId]
+  );
+  if (!students.length) return [];
+  const workouts = await query(
+    `SELECT student_id, name FROM workouts WHERE trainer_id = $1
+     ORDER BY created_at DESC, id DESC`,
+    [trainerId]
+  );
+  const latestWorkout = {};
+  for (const w of workouts) {
+    if (!latestWorkout[w.student_id]) latestWorkout[w.student_id] = w.name;
+  }
+  const sessions = await query(
+    `SELECT s.student_id, s.started_at FROM sessions s
+     JOIN students st ON st.id = s.student_id WHERE st.trainer_id = $1
+     ORDER BY s.started_at DESC`,
+    [trainerId]
+  );
+  const lastSession = {};
+  const trainedTodaySession = {};
+  for (const s of sessions) {
+    const d = spDateStr(s.started_at);
+    if (!lastSession[s.student_id]) lastSession[s.student_id] = d;
+    if (d === today) trainedTodaySession[s.student_id] = true;
+  }
+  const checkins = await query(
+    `SELECT c.student_id, c.checkin_date, c.workout_done FROM checkins c
+     JOIN students st ON st.id = c.student_id WHERE st.trainer_id = $1
+     ORDER BY c.checkin_date DESC`,
+    [trainerId]
+  );
+  const lastCheckin = {};
+  const trainedTodayCheckin = {};
+  for (const c of checkins) {
+    if (!lastCheckin[c.student_id]) lastCheckin[c.student_id] = c.checkin_date;
+    // checkin_date nasce do relógio UTC do servidor: à noite no Brasil ele
+    // pode estar um dia à frente — por isso ">=" hoje conta como hoje.
+    if (c.checkin_date >= today && toBool(c.workout_done)) {
+      trainedTodayCheckin[c.student_id] = true;
+    }
+  }
+  const charges = await query(
+    `SELECT student_id, description, amount_cents, due_date FROM charges
+     WHERE trainer_id = $1 AND status = 'pending' AND due_date IS NOT NULL`,
+    [trainerId]
+  );
+  const chargesByStudent = {};
+  for (const c of charges) {
+    (chargesByStudent[c.student_id] = chargesByStudent[c.student_id] || []).push({
+      description: c.description,
+      amountCents: c.amount_cents,
+      dueDate: String(c.due_date).slice(0, 10),
+    });
+  }
+  return students.map((s) => {
+    const lastActivity = [lastSession[s.id], lastCheckin[s.id]]
+      .filter(Boolean).sort().pop() || null;
+    return {
+      id: s.id,
+      name: s.name,
+      phone: s.phone || null,
+      active: toBool(s.active),
+      planPaidUntil: s.plan_paid_until ? spDateStr(s.plan_paid_until) : null,
+      latestWorkoutName: latestWorkout[s.id] || null,
+      trainedToday: Boolean(trainedTodaySession[s.id] || trainedTodayCheckin[s.id]),
+      lastActivityDate: lastActivity,
+      createdDate: spDateStr(s.created_at),
+      chargesDue: chargesByStudent[s.id] || [],
+    };
+  });
+}
+
+// Gera os avisos do dia na caixa do aluno, sem duplicar no mesmo dia
+// (UNIQUE student_id+kind+notice_date + ON CONFLICT DO NOTHING).
+async function ensureStudentNotices(trainerId, items, today) {
+  for (const it of items) {
+    await run(
+      `INSERT INTO student_notices
+         (student_id, trainer_id, kind, notice_date, title, body, read_at, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,NULL,$7)
+       ON CONFLICT (student_id, kind, notice_date) DO NOTHING`,
+      [it.studentId, trainerId, it.kind, today, it.studentTitle, it.studentBody, nowIso()]
+    );
+  }
+}
+
+const REMINDER_CRITERION =
+  'Como a lista é montada: "treino de hoje" é o treino mais recente do aluno ' +
+  '(a ficha não tem dia da semana) quando ele ainda não treinou hoje; ' +
+  '"vencimento" usa a validade do Plano do Aluno e cobranças pendentes; ' +
+  '"sumido" é quem está sem treino e sem check-in há vários dias.';
+
+// GET /api/reminders — lista de hoje do personal, com texto pronto.
+router.get('/reminders', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const today = spDateStr();
+    const config = await loadReminderConfig(req.auth.userId);
+    const students = await loadReminderStudents(req.auth.userId, today);
+    const items = reminders.computeReminders(students, today, config);
+    await ensureStudentNotices(req.auth.userId, items, today);
+    return res.json({ today, config, criterion: REMINDER_CRITERION, items });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// PUT /api/reminders/config — liga/desliga cada tipo e ajusta os prazos.
+router.put('/reminders/config', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const config = reminders.normalizeConfig(req.body || {});
+    await run(
+      `INSERT INTO reminder_settings
+         (trainer_id, treino_hoje, vencimento, sumido, vencimento_dias, sumido_dias, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (trainer_id) DO UPDATE SET
+         treino_hoje = EXCLUDED.treino_hoje, vencimento = EXCLUDED.vencimento,
+         sumido = EXCLUDED.sumido, vencimento_dias = EXCLUDED.vencimento_dias,
+         sumido_dias = EXCLUDED.sumido_dias, updated_at = EXCLUDED.updated_at`,
+      [
+        req.auth.userId,
+        config.treinoHoje ? 1 : 0, config.vencimento ? 1 : 0, config.sumido ? 1 : 0,
+        config.vencimentoDias, config.sumidoDias, nowIso(),
+      ]
+    );
+    return res.json({ ok: true, config });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/reminders/phone {studentId, phone} — telefone do aluno para o
+// botão de WhatsApp. Guardado só com dígitos e DDI (ex.: 5531999998888).
+router.post('/reminders/phone', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const { studentId, phone } = req.body || {};
+    const student = await studentOfTrainer(studentId, req.auth.userId);
+    if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+    const normalized = reminders.normalizePhone(phone);
+    if (!normalized) {
+      return bad(res, 400, 'VALIDATION',
+        'Telefone inválido. Digite DDD + número, por exemplo (31) 99999-8888.');
+    }
+    await run('UPDATE students SET phone = $1 WHERE id = $2', [normalized, student.id]);
+    return res.json({ ok: true, studentId: student.id, phone: normalized });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+function noticePublic(n) {
+  return {
+    id: n.id,
+    kind: n.kind,
+    date: n.notice_date,
+    title: n.title,
+    body: n.body,
+    read: n.read_at != null,
+    createdAt: n.created_at,
+  };
+}
+
+// GET /api/notices — caixa de avisos do aluno (gera os de hoje pelos
+// mesmos gatilhos, respeitando a configuração do personal).
+router.get('/notices', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'A caixa de avisos é do aluno.');
+    }
+    const student = req.auth.user;
+    const today = spDateStr();
+    const config = await loadReminderConfig(student.trainer_id);
+    const all = await loadReminderStudents(student.trainer_id, today);
+    const mine = all.filter((s) => Number(s.id) === Number(student.id));
+    const items = reminders.computeReminders(mine, today, config);
+    await ensureStudentNotices(student.trainer_id, items, today);
+    const rows = await query(
+      `SELECT * FROM student_notices WHERE student_id = $1
+       ORDER BY notice_date DESC, id DESC LIMIT 30`,
+      [student.id]
+    );
+    return res.json({
+      notices: rows.map(noticePublic),
+      unread: rows.filter((r) => !r.read_at).length,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/notices/read — marca todos os avisos como lidos.
+router.post('/notices/read', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'A caixa de avisos é do aluno.');
+    }
+    const r = await run(
+      'UPDATE student_notices SET read_at = $1 WHERE student_id = $2 AND read_at IS NULL',
+      [nowIso(), req.auth.userId]
+    );
+    return res.json({ ok: true, marked: r.changes });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------- saúde
+// Saúde e relógio do aluno (2026-12-27): registro rápido, importação CSV
+// e Bluetooth do navegador. Validação/CSV em health.js (puro/testável).
+
+function healthPublic(h) {
+  const num = (v) => (v == null ? null : Number(v));
+  return {
+    id: h.id,
+    studentId: h.student_id,
+    date: h.record_date,
+    weightKg: num(h.weight_kg),
+    steps: num(h.steps),
+    sleepHours: num(h.sleep_hours),
+    heartRate: num(h.heart_rate),
+    waistCm: num(h.waist_cm),
+    chestCm: num(h.chest_cm),
+    armCm: num(h.arm_cm),
+    thighCm: num(h.thigh_cm),
+    origem: h.origem,
+    createdAt: h.created_at,
+  };
+}
+
+async function insertHealthRecord(studentId, record, origem) {
+  const inserted = await run(
+    `INSERT INTO health_records
+       (student_id, record_date, weight_kg, steps, sleep_hours, heart_rate,
+        waist_cm, chest_cm, arm_cm, thigh_cm, origem, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+    [
+      studentId, record.date, record.weightKg, record.steps, record.sleepHours,
+      record.heartRate, record.waistCm, record.chestCm, record.armCm,
+      record.thighCm, origem, nowIso(),
+    ]
+  );
+  return inserted.lastID;
+}
+
+// POST /api/health — aluno registra os próprios números.
+router.post('/health', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Quem registra a saúde é o próprio aluno.');
+    }
+    const origem = ['manual', 'csv', 'bluetooth'].includes((req.body || {}).origem)
+      ? req.body.origem : 'manual';
+    const { record, error } = health.validateHealthRecord(req.body || {}, spDateStr());
+    if (error) return bad(res, 400, 'VALIDATION', error);
+    const id = await insertHealthRecord(req.auth.userId, record, origem);
+    const row = await get('SELECT * FROM health_records WHERE id = $1', [id]);
+    return res.status(201).json(healthPublic(row));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /api/health/import {csv} — importa arquivo CSV do aluno e devolve o
+// relatório (quantas linhas entraram, quantas foram ignoradas e por quê).
+// Reimportar o mesmo arquivo não duplica: linha de CSV com a mesma data
+// atualiza o registro de CSV daquele dia.
+router.post('/health/import', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Quem importa o arquivo é o próprio aluno.');
+    }
+    const csv = String((req.body || {}).csv || '');
+    if (!csv.trim()) return bad(res, 400, 'VALIDATION', 'Envie o conteúdo do arquivo CSV.');
+    if (csv.length > 500000) {
+      return bad(res, 400, 'VALIDATION', 'Arquivo muito grande. Envie um CSV menor.');
+    }
+    const { records, skipped } = health.parseHealthCsv(csv, spDateStr());
+    let imported = 0;
+    let updated = 0;
+    for (const record of records.slice(0, 1000)) {
+      const existing = await get(
+        `SELECT id FROM health_records
+         WHERE student_id = $1 AND record_date = $2 AND origem = 'csv'
+         ORDER BY id DESC`,
+        [req.auth.userId, record.date]
+      );
+      if (existing) {
+        await run(
+          `UPDATE health_records SET weight_kg = $1, steps = $2, sleep_hours = $3,
+             heart_rate = $4, waist_cm = $5, chest_cm = $6, arm_cm = $7, thigh_cm = $8
+           WHERE id = $9`,
+          [
+            record.weightKg, record.steps, record.sleepHours, record.heartRate,
+            record.waistCm, record.chestCm, record.armCm, record.thighCm, existing.id,
+          ]
+        );
+        updated += 1;
+      } else {
+        await insertHealthRecord(req.auth.userId, record, 'csv');
+        imported += 1;
+      }
+    }
+    return res.json({
+      ok: true,
+      imported,
+      updated,
+      skipped: skipped.length,
+      skippedDetail: skipped.slice(0, 20),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/health?studentId= — aluno vê os seus; personal vê os dos alunos dele.
+router.get('/health', requireAuth, async (req, res, next) => {
+  try {
+    const { studentId } = req.query;
+    let targetStudentId;
+    if (req.auth.userType === 'trainer') {
+      if (!studentId) return bad(res, 400, 'VALIDATION', 'Informe o aluno (studentId).');
+      const student = await studentOfTrainer(studentId, req.auth.userId);
+      if (!student) return bad(res, 404, 'NOT_FOUND', 'Aluno não encontrado.');
+      targetStudentId = student.id;
+    } else {
+      targetStudentId = req.auth.userId;
+      if (studentId && Number(studentId) !== req.auth.userId) {
+        return bad(res, 403, 'FORBIDDEN', 'Você só pode ver os seus próprios registros de saúde.');
+      }
+    }
+    const rows = await query(
+      `SELECT * FROM health_records WHERE student_id = $1
+       ORDER BY record_date DESC, id DESC LIMIT 180`,
+      [targetStudentId]
+    );
+    return res.json(rows.map(healthPublic));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// DELETE /api/health/:id — aluno apaga um registro próprio.
+router.delete('/health/:id', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') {
+      return bad(res, 403, 'FORBIDDEN', 'Quem apaga o registro é o próprio aluno.');
+    }
+    const r = await run(
+      'DELETE FROM health_records WHERE id = $1 AND student_id = $2',
+      [req.params.id, req.auth.userId]
+    );
+    if (!r.changes) return bad(res, 404, 'NOT_FOUND', 'Registro não encontrado.');
+    return res.json({ ok: true, message: 'Registro apagado.' });
   } catch (err) {
     return next(err);
   }
