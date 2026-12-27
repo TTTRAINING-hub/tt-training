@@ -48,18 +48,21 @@ function reaisToCents(value) {
   return Number.isFinite(n) ? Math.round(n * 100) : null;
 }
 
-function buildPreference({ request, student, externalReference, baseUrl }) {
+function buildPreference({ request, student, trainer, externalReference, baseUrl }) {
+  const payer = trainer || student || {};
+  const isTrainerPlan = Boolean(request.plan);
   const isPlan = request.kind === 'plano';
-  const title = isPlan
-    ? 'TT Training — Plano do Aluno (30 dias)'
-    : 'TT Training — Ficha avulsa';
-  const description = isPlan
-    ? '1 ficha nova por mês com o seu personal, por 30 dias.'
-    : '1 ficha extra montada pelo seu personal.';
+  const planName = request.plan ? request.plan[0].toUpperCase() + request.plan.slice(1) : '';
+  const title = isTrainerPlan
+    ? `TT Training — Plano ${planName} do personal (30 dias)`
+    : isPlan ? 'TT Training — Plano do Aluno (30 dias)' : 'TT Training — Ficha avulsa';
+  const description = isTrainerPlan
+    ? `Plano ${planName} para personal trainer, por 30 dias.`
+    : isPlan ? '1 ficha nova por mês com o seu personal, por 30 dias.' : '1 ficha extra montada pelo seu personal.';
   const returnUrl = `${baseUrl}/#/assinatura`;
   return {
     items: [{
-      id: isPlan ? 'tt-plano-aluno-30d' : 'tt-ficha-avulsa',
+      id: isTrainerPlan ? `tt-personal-${request.plan}-30d` : isPlan ? 'tt-plano-aluno-30d' : 'tt-ficha-avulsa',
       title,
       description,
       quantity: 1,
@@ -67,8 +70,8 @@ function buildPreference({ request, student, externalReference, baseUrl }) {
       unit_price: centsToReais(request.amount_cents),
     }],
     payer: {
-      name: student.name || undefined,
-      email: student.email || undefined,
+      name: payer.name || undefined,
+      email: payer.email || undefined,
     },
     external_reference: externalReference,
     notification_url: `${baseUrl}/api/webhooks/mercado-pago?source_news=webhooks`,
@@ -80,8 +83,8 @@ function buildPreference({ request, student, externalReference, baseUrl }) {
     auto_return: 'approved',
     statement_descriptor: 'TT TRAINING',
     metadata: {
-      student_request_id: String(request.id),
-      kind: request.kind,
+      request_id: String(request.id),
+      kind: isTrainerPlan ? `trainer_${request.plan}` : request.kind,
     },
   };
 }
