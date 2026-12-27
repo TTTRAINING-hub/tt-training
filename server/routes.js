@@ -7,6 +7,8 @@ const express = require('express');
 const crypto = require('crypto');
 const { query, get, run, withTransaction } = require('./db');
 const mercadoPago = require('./mercado_pago');
+const musePayments = require('./muse_payments');
+const mercadoPagoEnabled = () => mercadoPago.isConfigured() || musePayments.isEnabled();
 const {
   requireAuth,
   requireTrainer,
@@ -2559,7 +2561,7 @@ router.get('/config', (req, res) => {
     pixKey: process.env.OWNER_PIX_KEY || null,
     pixName: process.env.OWNER_PIX_NAME || null,
     // Só o sim/não: nenhuma chave do Mercado Pago sai do servidor.
-    mercadoPagoEnabled: mercadoPago.isConfigured(),
+    mercadoPagoEnabled: mercadoPagoEnabled(),
   });
 });
 
@@ -2903,9 +2905,13 @@ router.get('/student/subscription', requireAuth, async (req, res, next) => {
     }
     const student = req.auth.user;
     const ficha = await studentFichaStatus(student);
+    const pendingCheckout = ficha.pendingRequest ? await get(
+      `SELECT status, checkout_url, preference_id, payment_id FROM mercado_pago_payments
+       WHERE request_id = $1 ORDER BY created_at DESC`, [ficha.pendingRequest.id]) : null;
     return res.json({
       ...ficha,
-      mercadoPagoEnabled: mercadoPago.isConfigured(),
+      pendingCheckout: pendingCheckout ? { status: pendingCheckout.status, checkoutUrl: pendingCheckout.checkout_url || null } : null,
+      mercadoPagoEnabled: mercadoPagoEnabled(),
       studentPlan: {
         priceCents: STUDENT_PLAN.priceCents,
         priceLabel: STUDENT_PLAN.priceLabel,
@@ -2959,9 +2965,6 @@ router.post('/student/subscription/checkout', requireAuth, async (req, res, next
     if (kind !== 'plano' && kind !== 'ficha_avulsa') {
       return bad(res, 400, 'VALIDATION', 'Tipo inválido. Use "plano" ou "ficha_avulsa".');
     }
-    if (!mercadoPago.isConfigured()) {
-      return bad(res, 503, 'MP_NOT_CONFIGURED', 'Pagamento automático ainda não foi ligado. Use o Pix manual nesta tela.');
-    }
     const created = await createStudentRequest(req.auth.user, kind);
     const request = created.request;
     if (!request || request.kind !== kind) {
@@ -2979,6 +2982,28 @@ router.post('/student/subscription/checkout', requireAuth, async (req, res, next
         request: studentRequestPublic(request),
         checkoutUrl: reusable.checkout_url,
         provider: 'mercado_pago',
+      });
+    }
+    if (!mercadoPago.isConfigured()) {
+      // Modo Muse: pedido fica aguardando a próxima rodada criar o link
+      // com a chave guardada no cofre. Nenhuma chave mora no Render.
+      const waiting = await get(
+        `SELECT * FROM mercado_pago_payments WHERE request_id = $1
+           AND status IN ('awaiting_link','created','pending','in_process')
+         ORDER BY created_at DESC`, [request.id]);
+      if (!waiting) {
+        const externalReference = `tt-student-request-${request.id}-${crypto.randomUUID()}`;
+        const now = nowIso();
+        await run(
+          `INSERT INTO mercado_pago_payments
+             (request_id, student_id, external_reference, status, amount_cents, created_at, updated_at)
+           VALUES ($1,$2,$3,'awaiting_link',$4,$5,$6)`,
+          [request.id, req.auth.user.id, externalReference, request.amount_cents, now, now]);
+      }
+      return res.status(202).json({
+        request: studentRequestPublic(request), checkoutUrl: null,
+        checkoutPending: true, provider: 'mercado_pago',
+        message: 'Pedido criado. O link de pagamento aparece nesta tela em até cerca de 10 minutos.',
       });
     }
     const externalReference = `tt-student-request-${request.id}-${crypto.randomUUID()}`;
@@ -3044,7 +3069,7 @@ router.post('/student/subscription/payment-status', requireAuth, async (req, res
     );
     return res.json({
       ...ficha,
-      mercadoPagoEnabled: mercadoPago.isConfigured(),
+      mercadoPagoEnabled: mercadoPagoEnabled(),
       lastPayment: lastPayment
         ? {
             status: lastPayment.status,
@@ -3059,6 +3084,57 @@ router.post('/student/subscription/payment-status', requireAuth, async (req, res
   } catch (err) {
     return next(err);
   }
+});
+
+
+// POST /api/muse/payments/sync — rodada da Muse, ordem assinada Ed25519.
+// Comandos: attach_checkout e process_payment. Responde tentativas a
+// conferir, sem dado pessoal. Nonce único evita repetir uma ordem capturada.
+router.post('/muse/payments/sync', async (req, res, next) => {
+  try {
+    const { payload, signature } = req.body || {};
+    if (!musePayments.verifySignedPayload(payload, signature)) {
+      return bad(res, 401, 'INVALID_SIGNATURE', 'Assinatura inválida.');
+    }
+    try {
+      await run('INSERT INTO muse_payment_nonces (nonce, created_at) VALUES ($1,$2)',
+        [String(payload.nonce), nowIso()]);
+    } catch (_) { return bad(res, 409, 'NONCE_REUSED', 'Ordem já usada.'); }
+    const results = [];
+    for (const cmd of payload.commands.slice(0, 50)) {
+      if (cmd.type === 'attach_checkout') {
+        const url = String(cmd.checkoutUrl || '');
+        if (!/^https:\/\/(www\.)?mercadopago\.com(\.br)?\//.test(url)) {
+          results.push({ type: cmd.type, ok: false, reason: 'url' }); continue;
+        }
+        const upd = await run(
+          `UPDATE mercado_pago_payments SET preference_id=$1, checkout_url=$2,
+             status='created', updated_at=$3
+           WHERE external_reference=$4 AND status IN ('awaiting_link','created')`,
+          [cmd.preferenceId ? String(cmd.preferenceId) : null, url, nowIso(), String(cmd.externalReference || '')]);
+        results.push({ type: cmd.type, ok: Boolean(upd.changes), externalReference: cmd.externalReference });
+      } else if (cmd.type === 'process_payment' && cmd.payment) {
+        const out = await processMercadoPagoPayment(cmd.payment);
+        results.push({ type: cmd.type, ok: !out.ignored, status: out.status || null,
+          reason: out.reason || null, externalReference: cmd.payment.external_reference || null,
+          approved: Boolean(out.approval && out.approval.approved),
+          alreadyApproved: Boolean(out.approval && out.approval.alreadyApproved),
+          refunded: Boolean(out.refund && out.refund.refunded) });
+      } else results.push({ type: cmd.type || null, ok: false, reason: 'unknown' });
+    }
+    const attempts = await query(
+      `SELECT mp.external_reference, mp.preference_id, mp.payment_id, mp.status,
+              mp.amount_cents, mp.checkout_url, mp.created_at, ssr.kind, ssr.status AS request_status
+       FROM mercado_pago_payments mp
+       JOIN student_subscription_requests ssr ON ssr.id = mp.request_id
+       WHERE ssr.status = 'pending' OR mp.status = 'approved'
+       ORDER BY mp.created_at DESC LIMIT 50`);
+    return res.json({ ok: true, results, attempts: attempts.map(a => ({
+      externalReference: a.external_reference, preferenceId: a.preference_id,
+      paymentId: a.payment_id, status: a.status, amountCents: a.amount_cents,
+      hasCheckoutUrl: Boolean(a.checkout_url), kind: a.kind,
+      requestStatus: a.request_status, createdAt: a.created_at })) });
+  } catch (err) { return next(err); }
 });
 
 // POST /api/webhooks/mercado-pago — aviso assinado do Mercado Pago.
@@ -3391,7 +3467,7 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
     const mercadoPagoApproved = mercadoPagoRows.filter((r) => r.status === 'approved');
 
     return res.json({
-      mercadoPagoEnabled: mercadoPago.isConfigured(),
+      mercadoPagoEnabled: mercadoPagoEnabled(),
       mercadoPagoPayments: {
         payments: mercadoPagoRows.map((r) => ({
           id: r.id,
