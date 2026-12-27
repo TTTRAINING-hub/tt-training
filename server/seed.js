@@ -272,6 +272,9 @@ CREATE INDEX IF NOT EXISTS idx_ficha_credits_student
 
 -- Vendas de ficha avulsa com a divisão registrada (70/30), para o dono
 -- saber quanto repassar a cada personal. status acompanha o pedido.
+-- payout_at = quando o dono repassou os 70% ao personal (baixa manual no
+-- Painel do dono; sem baixa, o valor segue "a repassar" e pode ser pago
+-- duas vezes por engano). Prazo prometido: até 2 dias úteis da liberação.
 CREATE TABLE IF NOT EXISTS ficha_sales (
   id ${ID()},
   student_id INTEGER NOT NULL REFERENCES students(id),
@@ -282,10 +285,39 @@ CREATE TABLE IF NOT EXISTS ficha_sales (
   platform_share_cents INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
   created_at ${TS()} NOT NULL,
-  decided_at ${TS()}
+  decided_at ${TS()},
+  payout_at ${TS()}
 );
 CREATE INDEX IF NOT EXISTS idx_ficha_sales_trainer
   ON ficha_sales (trainer_id, status);
+
+-- Pagamentos Mercado Pago (Checkout Pro) do Plano do Aluno e da ficha
+-- avulsa. Uma linha por tentativa de checkout; o pedido interno continua
+-- em student_subscription_requests. external_reference liga a cobrança ao
+-- pedido sem expor dado pessoal. payment_id é único: aviso repetido do
+-- webhook não libera duas vezes. Valores em centavos; taxa/líquido vêm da
+-- consulta do pagamento na API depois da aprovação.
+CREATE TABLE IF NOT EXISTS mercado_pago_payments (
+  id ${ID()},
+  request_id INTEGER NOT NULL REFERENCES student_subscription_requests(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  external_reference TEXT UNIQUE NOT NULL,
+  preference_id TEXT,
+  payment_id TEXT UNIQUE,
+  checkout_url TEXT,
+  status TEXT NOT NULL DEFAULT 'created',
+  amount_cents INTEGER NOT NULL,
+  fee_cents INTEGER,
+  net_cents INTEGER,
+  method TEXT,
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()} NOT NULL,
+  approved_at ${TS()}
+);
+CREATE INDEX IF NOT EXISTS idx_mp_payments_request
+  ON mercado_pago_payments (request_id, status);
+CREATE INDEX IF NOT EXISTS idx_mp_payments_student
+  ON mercado_pago_payments (student_id, status);
 
 -- Memória do Assistente TT: conversa persistida por usuário (personal ou
 -- aluno), para ele lembrar do contexto entre sessões. role: 'user' |
@@ -487,6 +519,21 @@ async function seed() {
   );
   await exec(
     'CREATE INDEX IF NOT EXISTS idx_analytics_events_created ON analytics_events (created_at)'
+  );
+  // Baixa do repasse da ficha avulsa (2026-12-26): payout_at marca quando
+  // os 70% foram repassados ao personal. Idempotente.
+  try {
+    await exec(`ALTER TABLE ficha_sales ADD COLUMN payout_at ${TS()}`);
+  } catch (_) { /* coluna já existe */ }
+  // Crédito de ficha ligado ao pedido que o gerou (Mercado Pago): permite
+  // retirar só aquele crédito se o pagamento for estornado. Idempotente.
+  try {
+    await exec(
+      'ALTER TABLE ficha_credits ADD COLUMN request_id INTEGER REFERENCES student_subscription_requests(id)'
+    );
+  } catch (_) { /* coluna já existe */ }
+  await exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_ficha_credits_request ON ficha_credits (request_id) WHERE request_id IS NOT NULL'
   );
   return seedCatalog();
 }
