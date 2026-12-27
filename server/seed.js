@@ -319,6 +319,11 @@ CREATE INDEX IF NOT EXISTS idx_mp_payments_request
 CREATE INDEX IF NOT EXISTS idx_mp_payments_student
   ON mercado_pago_payments (student_id, status);
 
+CREATE TABLE IF NOT EXISTS muse_payment_nonces (
+  nonce TEXT PRIMARY KEY,
+  created_at ${TS()} NOT NULL
+);
+
 -- Memória do Assistente TT: conversa persistida por usuário (personal ou
 -- aluno), para ele lembrar do contexto entre sessões. role: 'user' |
 -- 'assistant'. Só texto da conversa, sem dado identificável além do dono.
