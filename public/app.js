@@ -604,7 +604,7 @@ function renderLogin() {
       </div>
       <button type="button" class="btn btn-block" onclick="scrollToRegister()">Começar meus 21 dias grátis</button>
       <p class="already">Já tem conta? <button type="button" onclick="scrollToLogin()">Entrar</button></p>
-      <p class="fine">Catálogo completo com 504 vídeos, IA que ajuda você, personal, a montar treino e dieta, Assistente TT, anamnese, feedback pós-treino, chat e check-in — liberados já no teste. Pagamento depois do teste, via Pix. No dia 22, sem assinatura, a gestão bloqueia, mas seus dados e alunos ficam guardados e o aluno segue executando o treino que já tem. Seus alunos também podem assinar fichas: Plano do Aluno R$ 29,90/mês ou ficha avulsa R$ 79,90 (você fica com 70% da avulsa).</p>
+      <p class="fine">Catálogo completo com 504 vídeos, IA que ajuda você, personal, a montar treino e dieta, Assistente TT, anamnese, feedback pós-treino, chat e check-in — liberados já no teste. Pagamento depois do teste, no cartão dentro do app ou via Pix. No dia 22, sem assinatura, a gestão bloqueia, mas seus dados e alunos ficam guardados e o aluno segue executando o treino que já tem. Seus alunos também podem assinar fichas: Plano do Aluno R$ 29,90/mês ou ficha avulsa R$ 79,90 (você fica com 70% da avulsa).</p>
     </section>` : ''}
     <div class="card">
       <h3 id="auth-title">Entrar</h3>
@@ -997,9 +997,9 @@ async function renderAluno(id) {
 }
 window.sellFichaAvulsa = function(id, name) {
   confirmModal('Vender ficha avulsa',
-    `Registrar a venda de uma ficha avulsa (R$ 79,90) para ${name}? O aluno paga via Pix direto para a TT Training (você não coleta esse valor), o dono libera o crédito no mesmo dia útil e você recebe 70% (R$ 55,93) repassados pela plataforma em até 2 dias úteis após a liberação.`,
+    `Registrar a venda de uma ficha avulsa (R$ 79,90) para ${name}? O aluno paga direto para a TT Training, no cartão dentro do app ou via Pix (você não coleta esse valor); no cartão o crédito libera sozinho após a confirmação, no Pix o dono libera no mesmo dia útil e você recebe 70% (R$ 55,93) repassados pela plataforma em até 2 dias úteis após a liberação.`,
     'Registrar venda', async () => {
-      try { await apiPost(`/trainer/students/${id}/ficha-avulsa`); toast('Venda registrada! Aguardando o Pix e a liberação.'); route(); }
+      try { await apiPost(`/trainer/students/${id}/ficha-avulsa`); toast('Venda registrada! Aguardando o pagamento e a liberação.'); route(); }
       catch(e) { handleApiError(e); }
     });
 };
@@ -3646,7 +3646,7 @@ async function renderAssinatura() {
   </div>
   ${sub?.blocked ? `<div class="card" style="border-color:#E50914">
     <h3>Seu teste grátis terminou</h3>
-    <p class="small muted">Sua conta está bloqueada até você assinar um plano. Seus dados e os dos seus alunos estão guardados — e seus alunos continuam conseguindo treinar. Escolha um plano abaixo, pague via Pix e solicite a liberação.</p>
+    <p class="small muted">Sua conta está bloqueada até você assinar um plano. Seus dados e os dos seus alunos estão guardados — e seus alunos continuam conseguindo treinar. Escolha um plano abaixo e pague no cartão dentro do app (libera sozinho após a confirmação) ou via Pix e solicite a liberação.</p>
   </div>` : ''}
   <div class="card">
     <div class="kv"><span>Plano atual</span><b>${esc(sub?.plan?.name || sub?.planName || sub?.plan || 'Sem plano ativo')}</b></div>
