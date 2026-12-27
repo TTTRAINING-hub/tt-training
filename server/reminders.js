@@ -107,8 +107,42 @@ function computeReminders(students, today, rawConfig) {
       });
     }
 
-    // --- vencimento do Plano do Aluno ---
-    if (config.vencimento && s.planPaidUntil) {
+    // --- renovação automática: aviso antes da cobrança e recusa ---
+    // Quem renova automático não recebe cobrança manual de vencimento:
+    // recebe aviso de que o cartão será cobrado, ou de que recusou.
+    const autoRenew = s.autoRenewMode === 'automatica';
+    if (config.vencimento && autoRenew && s.autoRenewNextCharge) {
+      const diffCharge = daysBetween(today, s.autoRenewNextCharge);
+      const refused = ['recycling', 'rejected'].includes(s.autoRenewLastChargeStatus);
+      if (refused) {
+        items.push({
+          ...base,
+          kind: 'renovacao_recusada',
+          severity: 'alta',
+          title: 'Renovação automática recusada',
+          detail: `O cartão recusou a renovação de R$ 29,90. O Mercado Pago tenta de novo sozinho${s.planGraceUntil ? ` e a ficha nova fica liberada na graça até ${fmtBr(s.planGraceUntil)}` : ''}.`,
+          days: diffCharge,
+          message: `Oi, ${nome}! A renovação automática do seu Plano do Aluno (R$ 29,90) foi recusada no cartão. O sistema tenta de novo sozinho, mas confere o limite do cartão ou paga pelo Pix no app para não ficar sem ficha nova.`,
+          studentTitle: 'Renovação automática recusada',
+          studentBody: `Seu cartão recusou os R$ 29,90 da renovação. Vamos tentar de novo automaticamente${s.planGraceUntil ? ` e sua ficha nova segue liberada até ${fmtBr(s.planGraceUntil)}` : ''}. Confira o limite do cartão ou pague pelo Pix na aba Assinatura.`,
+        });
+      } else if (diffCharge != null && diffCharge >= 0 && diffCharge <= 3) {
+        items.push({
+          ...base,
+          kind: 'renovacao_proxima',
+          severity: 'baixa',
+          title: 'Renovação automática chegando',
+          detail: `O cartão do aluno será cobrado em R$ 29,90 no dia ${fmtBr(s.autoRenewNextCharge)} (renovação automática que ele escolheu).`,
+          days: diffCharge,
+          message: `Oi, ${nome}! Passando para avisar: sua renovação automática do Plano do Aluno (R$ 29,90) cai no seu cartão no dia ${fmtBr(s.autoRenewNextCharge)}. Se não quiser renovar, é só cancelar na aba Assinatura do app.`,
+          studentTitle: 'Renovação automática chegando',
+          studentBody: `No dia ${fmtBr(s.autoRenewNextCharge)} seu cartão será cobrado em R$ 29,90 pela renovação automática que você escolheu. Para não renovar, toque em "Cancelar renovação" na aba Assinatura.`,
+        });
+      }
+    }
+
+    // --- vencimento do Plano do Aluno (manual) ---
+    if (config.vencimento && s.planPaidUntil && !autoRenew) {
       const diff = daysBetween(today, s.planPaidUntil); // >0 falta, <0 venceu
       if (diff != null && diff <= config.vencimentoDias) {
         const vencido = diff < 0;
@@ -173,7 +207,7 @@ function computeReminders(students, today, rawConfig) {
       });
     }
   }
-  const order = { vencido: 0, sumido: 1, vencendo: 2, treino_hoje: 3 };
+  const order = { vencido: 0, renovacao_recusada: 0, sumido: 1, vencendo: 2, renovacao_proxima: 2, treino_hoje: 3 };
   items.sort((a, b) =>
     (order[a.kind] - order[b.kind]) ||
     String(a.studentName).localeCompare(String(b.studentName), 'pt-BR'));
