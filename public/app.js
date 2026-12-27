@@ -4,8 +4,8 @@
 const API = '/api';
 const GROUPS = ['Peitoral','Costas','Quadríceps','Posterior de coxa','Glúteos','Ombros','Bíceps','Tríceps','Abdômen','Panturrilha','Mobilidade'];
 const PLANS_FALLBACK = [
-  { id:'essencial', name:'Essencial', priceCents:3900, priceLabel:'R$ 39/mês', studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
-  { id:'pro', name:'Pro', priceCents:5900, priceLabel:'R$ 59/mês', studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que monta treino e IA que monta dieta'] },
+  { id:'essencial', name:'Essencial', priceCents:3900, priceLabel:'R$ 39/mês', studentLimit:25, features:['Até 25 alunos ativos','Catálogo completo: 504 exercícios em vídeo','IA que ajuda você, personal, a montar treino e dieta','Assistente TT, dieta, chat e check-in','Financeiro com cobranças'] },
+  { id:'pro', name:'Pro', priceCents:5900, priceLabel:'R$ 59/mês', studentLimit:60, features:['Até 60 alunos ativos','Tudo do Essencial','Catálogo completo: 504 exercícios em vídeo','IA que ajuda você, personal, a montar treino e dieta'] },
   { id:'academia', name:'Academia', priceCents:9900, priceLabel:'R$ 99+/mês', studentLimit:null, features:['Alunos ilimitados','Tudo do Pro','Gestão da academia e da equipe de personais'] },
 ];
 // Academia é "a partir de" (R$ 99+/mês), nunca preço fechado. O priceLabel
@@ -151,6 +151,37 @@ const view = () => $('#view');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const brl = cents => (Number(cents||0)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const maskPix = k => { const s = String(k||''); return s.length > 4 ? '•••• •••• ' + s.slice(-4) : '••••'; };
+/* Copiar sem mentir sucesso: em webview (WhatsApp/Instagram) o clipboard
+   pode falhar calado e o aluno colava vazio no banco achando que copiou a
+   chave Pix. Só confirma após copiar de verdade; se falhar, mostra o texto
+   selecionável para copiar na mão. */
+window.copyText = async function(text, okMsg) {
+  const value = String(text || '');
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('sem clipboard');
+    await navigator.clipboard.writeText(value);
+    toast(okMsg || 'Copiado!');
+    return;
+  } catch (_) { /* tenta o caminho antigo abaixo */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand && document.execCommand('copy');
+    ta.remove();
+    if (ok) { toast(okMsg || 'Copiado!'); return; }
+    throw new Error('copy falhou');
+  } catch (_) {
+    openModal(`<h3>Copie manualmente</h3>
+      <p class="muted">Não foi possível copiar automaticamente neste navegador. Toque e segure no texto abaixo para copiar:</p>
+      <textarea readonly rows="3" style="width:100%;margin-top:10px" onclick="this.select()">${esc(value)}</textarea>
+      <div class="btn-row"><button class="btn btn-block" onclick="closeModal()">Entendi</button></div>`);
+  }
+};
 const fmtDate = d => d ? new Date(d).toLocaleDateString('pt-BR') : '—';
 const fmtDateTime = d => d ? new Date(d).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—';
 const initials = n => (n||'?').trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase();
@@ -512,7 +543,7 @@ function renderLogin() {
       </div>
       <button type="button" class="btn btn-block" onclick="scrollToRegister()">Começar meus 21 dias grátis</button>
       <p class="already">Já tem conta? <button type="button" onclick="scrollToLogin()">Entrar</button></p>
-      <p class="fine">Catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, anamnese, feedback pós-treino, chat e check-in — liberados já no teste. Pagamento depois do teste, via Pix. No dia 22, sem assinatura, a gestão bloqueia, mas seus dados e alunos ficam guardados e o aluno segue executando o treino que já tem. Seus alunos também podem assinar fichas: Plano do Aluno R$ 29,90/mês ou ficha avulsa R$ 79,90 (você fica com 70% da avulsa).</p>
+      <p class="fine">Catálogo completo com 504 vídeos, IA que ajuda você, personal, a montar treino e dieta, Assistente TT, anamnese, feedback pós-treino, chat e check-in — liberados já no teste. Pagamento depois do teste, via Pix. No dia 22, sem assinatura, a gestão bloqueia, mas seus dados e alunos ficam guardados e o aluno segue executando o treino que já tem. Seus alunos também podem assinar fichas: Plano do Aluno R$ 29,90/mês ou ficha avulsa R$ 79,90 (você fica com 70% da avulsa).</p>
     </section>` : ''}
     <div class="card">
       <h3 id="auth-title">Entrar</h3>
@@ -675,6 +706,11 @@ async function renderResumo() {
   const attention = [];
   if ((ov.overdueCharges ?? 0) > 0) attention.push({ icon:'alert', cls:'red', t:`${ov.overdueCharges} cobrança(s) vencida(s)`, s:'Alguns alunos estão com pagamento atrasado.', href:'#/financeiro' });
   if (state.user?.isOwner && ownerSubs && (ownerSubs.pending||[]).length > 0) attention.push({ icon:'key', cls:'red', t:`${ownerSubs.pending.length} pedido(s) de plano aguardando`, s:'Confirme o Pix e libere o plano.', href:'#/assinaturas' });
+  // Pedido de aluno (Plano R$ 29,90 / ficha avulsa R$ 79,90) também espera
+  // liberação manual: sem este alerta, a 1ª ficha paga ficava invisível na
+  // tela inicial do dono e estourava a promessa de liberar no mesmo dia útil.
+  if (state.user?.isOwner && ownerSubs && (ownerSubs.studentPending||[]).length > 0) attention.push({ icon:'key', cls:'red', t:`${ownerSubs.studentPending.length} pedido(s) de aluno aguardando`, s:'Confirme o Pix e libere o Plano do Aluno ou a ficha avulsa.', href:'#/assinaturas' });
+  if (state.user?.isOwner && ownerSubs && ((ownerSubs.fichaSales||{}).totals||{}).trainerShareCents > 0) attention.push({ icon:'wallet', cls:'red', t:`Repasse de ficha a fazer: ${brl(ownerSubs.fichaSales.totals.trainerShareCents)}`, s:'70% do personal, em até 2 dias úteis da liberação. Dê baixa no Painel do dono.', href:'#/assinaturas' });
   if (trial != null && trial > 0 && trial <= 5) attention.push({ icon:'clock', cls:'', t:`Seu teste grátis termina em ${trial} dia(s)`, s:'Escolha um plano para não perder o acesso.', href:'#/assinatura' });
   if (ov.studentLimit && (ov.activeStudents ?? 0) >= ov.studentLimit) attention.push({ icon:'users', cls:'', t:'Seu plano atingiu o limite de alunos', s:'Faça upgrade para cadastrar mais alunos.', href:'#/assinatura' });
   if ((ov.activeStudents ?? 0) > 0 && (ov.workoutsThisWeek ?? 0) === 0) attention.push({ icon:'trendingDown', cls:'', t:'Nenhum treino concluído nesta semana', s:'Confira se seus alunos estão treinando.', href:'#/alunos' });
@@ -781,7 +817,7 @@ window.openAddStudent = function() {
         </div>
         <p class="small muted">A senha só é mostrada esta vez. O aluno será obrigado a trocá-la no primeiro login.</p>
         <div class="btn-row">
-          <button class="btn btn-ghost" style="flex:1" onclick="navigator.clipboard&&navigator.clipboard.writeText('TT Training — acesso do aluno\\nE-mail: ${esc(email)}\\nSenha temporária: ${esc(tempPassword)}');toast('Dados copiados!')">Copiar dados</button>
+          <button class="btn btn-ghost" style="flex:1" onclick="copyText('TT Training — acesso do aluno\\nE-mail: ${esc(email)}\\nSenha temporária: ${esc(tempPassword)}','Dados copiados!')">Copiar dados</button>
           <button class="btn" style="flex:1" onclick="closeModal();location.hash='#/aluno/${created.id||created.student?.id||''}'">Ver ficha</button>
         </div>`);
       toast('Aluno cadastrado com sucesso!');
@@ -2506,7 +2542,7 @@ async function renderAssinatura() {
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e como fazer upgrade.</p></div></div>
   <div class="card transparency">
     <h3>${icon('gem')} Preço claro, sem surpresa</h3>
-    <p class="small muted">Essencial e Pro têm valor fechado na tabela; Academia é a partir de R$ 99+/mês, conforme o tamanho da equipe. Sem taxa de adesão e sem cobrança escondida. Você começa com 21 dias grátis, com tudo liberado. Depois do teste, escolha um plano para continuar: todos têm os mesmos recursos liberados (catálogo completo com 504 vídeos, IA que monta treino e dieta, Assistente TT, montador, modelos, chat e check-in). O que muda é o limite de alunos: Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
+    <p class="small muted">Essencial e Pro têm valor fechado na tabela; Academia é a partir de R$ 99+/mês, conforme o tamanho da equipe. Sem taxa de adesão e sem cobrança escondida. Você começa com 21 dias grátis, com tudo liberado. Depois do teste, escolha um plano para continuar: todos têm os mesmos recursos liberados (catálogo completo com 504 vídeos, IA que ajuda você, personal, a montar treino e dieta, Assistente TT, montador, modelos, chat e check-in). O que muda é o limite de alunos: Essencial até 25, Pro até 60 e Academia ilimitado, com gestão da equipe.</p>
   </div>
   ${sub?.blocked ? `<div class="card" style="border-color:#E50914">
     <h3>Seu teste grátis terminou</h3>
@@ -2528,7 +2564,7 @@ async function renderAssinatura() {
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
-    <div class="btn-row"><button class="btn btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(cfg.pixKey)}');toast('Chave Pix copiada!')">Copiar chave Pix</button></div>`
+    <div class="btn-row"><button class="btn btn-sm" onclick="copyText('${esc(cfg.pixKey)}','Chave Pix copiada! Confira os últimos 4 dígitos no banco.')">Copiar chave Pix</button></div>`
     : `<p class="small muted">A chave Pix ainda não foi configurada pelo dono da plataforma. Aguarde o contato dele.</p>`}
     <p class="small muted">Depois do pagamento, o dono confirma o Pix e libera seu plano.</p>
   </div>` : ''}
@@ -2572,25 +2608,37 @@ async function renderAssinaturaAluno() {
   view().innerHTML = `<h1>Assinatura</h1><p class="muted">Carregando…</p>`;
   let sub = null, cfg = {};
   try {
+    // Voltou do Mercado Pago: confere na API antes de mostrar o resultado.
+    if (state.query && state.query.get('pagamento')) {
+      await apiPost('/student/subscription/payment-status').catch(() => null);
+    }
     sub = await apiGet('/student/subscription');
     cfg = await apiGet('/config').catch(() => ({}));
   } catch(e) { handleApiError(e); return; }
+  const mpEnabled = Boolean(sub.mercadoPagoEnabled || cfg.mercadoPagoEnabled);
+  const paymentReturn = state.query ? state.query.get('pagamento') : null;
   const paid = sub.planStatus === 'paid';
   const pending = sub.pendingRequest;
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinatura</h1><p>Seu plano e suas fichas.</p></div></div>
+  ${paymentReturn === 'aprovado' ? '<div class="card"><h3>Pagamento recebido</h3><p class="small muted">Estamos confirmando com o Mercado Pago. Se o plano ou a ficha ainda não aparecer liberado, aguarde alguns instantes e atualize esta tela.</p></div>' : ''}
+  ${paymentReturn === 'pendente' ? '<div class="card"><h3>Pagamento aguardando</h3><p class="small muted">Assim que o Mercado Pago confirmar, seu plano ou sua ficha libera sozinho.</p></div>' : ''}
+  ${paymentReturn === 'recusado' ? '<div class="card"><h3>Pagamento não aprovado</h3><p class="small muted">Nada foi liberado. Você pode tentar de novo ou usar o Pix manual.</p></div>' : ''}
   <div class="card">
     <div class="kv"><span>Plano do Aluno</span><b>${paid ? 'Ativo até ' + fmtDate(sub.planPaidUntil) : 'Sem plano'}</b></div>
     <div class="kv"><span>Ficha mensal deste ciclo</span><b>${sub.monthlyFichaAvailable ? 'Disponível' : paid ? 'Já usada' + (sub.monthlyFichaNextAt ? ' · próxima em ' + fmtDate(sub.monthlyFichaNextAt) : '') : '—'}</b></div>
     <div class="kv"><span>Créditos de ficha disponíveis</span><b>${sub.creditsAvailable}</b></div>
   </div>
   ${pending ? `<div class="card" style="border-color:#E50914">
-    <h3>Pagamento pendente via Pix</h3>
-    <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Pague via Pix direto para a TT Training para liberar. Não pague este valor ao seu personal:</p>
+    <h3>Pagamento pendente</h3>
+    <p class="small muted">Seu pedido de ${pending.kind === 'plano' ? 'Plano do Aluno' : 'ficha avulsa'} (${brl(pending.amountCents)}) foi enviado. Não pague este valor ao seu personal.</p>
+    ${mpEnabled ? `<div class="btn-row"><button class="btn btn-sm" onclick="payStudentWithMercadoPago('${pending.kind}')">Pagar com Pix ou cartão</button></div>
+    <p class="small muted">Você paga na tela segura do Mercado Pago e a liberação é automática após a confirmação.</p>
+    <p class="small muted"><b>Ou pague pelo Pix manual:</b></p>` : ''}
     ${cfg.pixKey ? `<div class="kv"><span>Chave Pix</span><b>${esc(maskPix(cfg.pixKey))}</b></div>
     ${cfg.pixName ? `<div class="kv"><span>Nome</span><b>${esc(cfg.pixName)}</b></div>` : ''}
     <p class="small muted">A chave aparece oculta por segurança — toque em copiar para usar o número completo no pagamento.</p>
-    <div class="btn-row"><button class="btn btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(cfg.pixKey)}');toast('Chave Pix copiada!')">Copiar chave Pix</button></div>`
+    <div class="btn-row"><button class="btn btn-sm" onclick="copyText('${esc(cfg.pixKey)}','Chave Pix copiada! Confira os últimos 4 dígitos no banco.')">Copiar chave Pix</button></div>`
     : `<p class="small muted">A chave Pix ainda não foi configurada. Fale com seu personal.</p>`}
     <p class="small muted">Depois do pagamento, a liberação é feita pela plataforma.</p>
   </div>` : ''}
@@ -2615,20 +2663,35 @@ async function renderAssinaturaAluno() {
   <div class="card">
     <h3>Como funciona o pagamento</h3>
     <p class="small muted">1. Toque em assinar ou comprar a ficha.<br>
-    2. Pague o valor via Pix direto para a TT Training (a chave aparece aqui na tela quando o pedido está pendente). Não pague este valor ao seu personal.<br>
-    3. A plataforma confirma o Pix e libera seu plano ou seu crédito de ficha no mesmo dia útil.</p>
+    2. ${mpEnabled ? 'Pague com Pix ou cartão na tela segura do Mercado Pago. Não pague este valor ao seu personal.' : 'Pague o valor via Pix direto para a TT Training (a chave aparece aqui na tela quando o pedido está pendente). Não pague este valor ao seu personal.'}<br>
+    3. ${mpEnabled ? 'Após a confirmação, seu plano ou crédito de ficha libera sozinho. O Pix manual continua como reserva.' : 'A plataforma confirma o Pix e libera seu plano ou seu crédito de ficha no mesmo dia útil.'}</p>
   </div>`;
 }
 window.requestStudentPlan = function(kind) {
   const isPlano = kind === 'plano';
   confirmModal(isPlano ? 'Assinar o Plano do Aluno' : 'Comprar ficha avulsa',
     isPlano
-      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres. Após confirmar, pague via Pix direto para a TT Training (não pague ao seu personal) e aguarde a liberação no mesmo dia útil.'
-      : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Após confirmar, pague via Pix direto para a TT Training (não pague ao seu personal) e aguarde a liberação do crédito no mesmo dia útil.',
-    'Solicitar', async () => {
-      try { await apiPost('/student/subscription/request', { kind }); toast('Pedido enviado! Pague via Pix e aguarde a liberação.'); route(); }
-      catch(e) { handleApiError(e); }
+      ? 'Valor: R$ 29,90 por 30 dias, com 1 ficha nova por mês com o seu personal. Vídeos, dieta e dicas já são livres. Você paga para a TT Training, não ao seu personal.'
+      : 'Valor: R$ 79,90 por uma ficha extra montada pelo seu personal. Você paga para a TT Training, não ao seu personal.',
+    'Continuar', async () => {
+      try {
+        const cfg = await apiGet('/config').catch(() => ({}));
+        if (cfg.mercadoPagoEnabled) {
+          const out = await apiPost('/student/subscription/checkout', { kind });
+          if (out.checkoutUrl) { location.href = out.checkoutUrl; return; }
+        }
+        await apiPost('/student/subscription/request', { kind });
+        toast('Pedido enviado! Pague via Pix e aguarde a liberação.');
+        route();
+      } catch(e) { handleApiError(e); }
     });
+};
+
+window.payStudentWithMercadoPago = async function(kind) {
+  try {
+    const out = await apiPost('/student/subscription/checkout', { kind });
+    if (out.checkoutUrl) location.href = out.checkoutUrl;
+  } catch(e) { handleApiError(e); }
 };
 
 /* ---------------- ASSINATURAS (dono) ---------------- */
@@ -2641,8 +2704,18 @@ async function renderAssinaturas() {
   const pending = data.pending || [], active = data.active || [];
   const studentPending = data.studentPending || [], studentActive = data.studentActive || [];
   const fichaSales = data.fichaSales || { sales: [], totals: {}, owedByTrainer: [] };
+  const mpPayments = data.mercadoPagoPayments || { payments: [], totals: {} };
   view().innerHTML = `
   <div class="page-head"><div><h1>Assinaturas</h1><p>Libere os planos após confirmar o Pix.</p></div></div>
+  <h3 style="margin:16px 0 8px">Mercado Pago</h3>
+  <div class="card">
+    <div class="kv"><span>Pagamento automático</span><b>${data.mercadoPagoEnabled ? 'Ligado' : 'Desligado — falta colar as chaves secretas no Render'}</b></div>
+    <div class="kv"><span>Pagamentos aprovados</span><b>${mpPayments.totals.approvedCount || 0}</b></div>
+    <div class="kv"><span>Valor bruto</span><b>${brl(mpPayments.totals.grossCents || 0)}</b></div>
+    <div class="kv"><span>Taxas</span><b>${brl(mpPayments.totals.feeCents || 0)}</b></div>
+    <div class="kv"><span>Valor líquido</span><b>${brl(mpPayments.totals.netCents || 0)}</b></div>
+    ${(mpPayments.payments||[]).slice(0,10).map(pay => `<div class="kv"><span>${esc(pay.studentName || 'Aluno')} · ${pay.kind === 'plano' ? 'Plano do Aluno' : 'Ficha avulsa'} · ${esc(pay.status)}</span><b>${brl(pay.amountCents || 0)}${pay.netCents != null ? ' · líquido ' + brl(pay.netCents) : ''}</b></div>`).join('')}
+  </div>
   <h3 style="margin:16px 0 8px">Pedidos pendentes (${pending.length})</h3>
   ${pending.length === 0 ? '<div class="card muted small">Nenhum pedido pendente no momento.</div>' : ''}
   ${pending.map(s => `<div class="card">
@@ -2678,14 +2751,20 @@ async function renderAssinaturas() {
   <div class="card">
     <div class="kv"><span>Vendas liberadas</span><b>${fichaSales.totals.approvedCount || 0}</b></div>
     <div class="kv"><span>Total vendido</span><b>${brl(fichaSales.totals.grossCents || 0)}</b></div>
-    <div class="kv"><span>A repassar aos personais (70%)</span><b>${brl(fichaSales.totals.trainerShareCents || 0)}</b></div>
+    <div class="kv"><span>A repassar aos personais (70%, sem baixa)</span><b>${brl(fichaSales.totals.trainerShareCents || 0)}</b></div>
+    <div class="kv"><span>Já repassado aos personais</span><b>${brl(fichaSales.totals.paidOutCents || 0)}</b></div>
     <div class="kv"><span>Parte da TT Training (30%)</span><b>${brl(fichaSales.totals.platformShareCents || 0)}</b></div>
-    ${(fichaSales.owedByTrainer||[]).map(o => `<div class="kv"><span>${esc(o.trainerName)} · ${o.sales} venda(s)</span><b>repassar ${brl(o.trainerShareCents)}</b></div>`).join('')}
+    ${(fichaSales.owedByTrainer||[]).map(o => `<div class="kv"><span>${esc(o.trainerName)} · ${o.sales} venda(s) sem baixa</span><b>repassar ${brl(o.trainerShareCents)}</b></div>`).join('')}
+    <p class="small muted">Repasse em até 2 dias úteis após a liberação. Depois de enviar o Pix ao personal, dê baixa na venda abaixo para ela sair do "a repassar".</p>
   </div>
   ${(fichaSales.sales||[]).slice(0,10).map(s => `<div class="card">
       <b>${esc(s.studentName || 'Aluno')}</b> <span class="muted small">· vendido por ${esc(s.trainerName || '')}</span>
       <div class="kv"><span>Valor</span><b>${brl(s.amountCents)} · personal ${brl(s.trainerShareCents)} · TT ${brl(s.platformShareCents)}</b></div>
       <div class="kv"><span>Status</span><b>${s.status === 'approved' ? 'Liberada' : s.status === 'rejected' ? 'Recusada' : 'Aguardando Pix'}</b></div>
+      ${s.status === 'approved' ? `<div class="kv"><span>Repasse ao personal</span><b>${s.payoutAt ? 'Feito em ' + fmtDate(s.payoutAt) : 'Pendente' + (s.payoutDueAt ? ' · até ' + fmtDate(s.payoutDueAt) : '')}</b></div>
+      <div class="btn-row">${s.payoutAt
+        ? `<button class="btn btn-ghost btn-sm" onclick="ownerPayoutAction('${s.id}','undo-paid-out')">Desfazer baixa</button>`
+        : `<button class="btn btn-sm" onclick="ownerPayoutAction('${s.id}','mark-paid-out')">Marcar repasse feito (${brl(s.trainerShareCents)})</button>`}</div>` : ''}
     </div>`).join('')}
   <h3 style="margin:16px 0 8px">Assinaturas ativas (${active.length})</h3>
   ${active.length === 0 ? '<div class="card muted small">Nenhuma assinatura ativa.</div>' : ''}
@@ -2700,6 +2779,15 @@ window.ownerStudentAction = function(id, action) {
     action === 'release' ? 'Confirme que o Pix foi recebido antes de liberar o plano ou o crédito de ficha.' : 'O aluno verá que o pedido foi recusado.',
     action === 'release' ? 'Liberar' : 'Recusar', async () => {
       try { await apiPost(`/owner/student-requests/${id}/${action}`); toast(action === 'release' ? 'Pedido liberado!' : 'Pedido recusado.'); route(); }
+      catch(e) { handleApiError(e); }
+    });
+};
+window.ownerPayoutAction = function(id, action) {
+  const done = action === 'mark-paid-out';
+  confirmModal(done ? 'Marcar repasse feito' : 'Desfazer baixa do repasse',
+    done ? 'Confirme que você já enviou os 70% ao personal via Pix. A venda sai do "a repassar".' : 'A venda volta para o "a repassar". Use só se a baixa foi dada por engano.',
+    done ? 'Repasse feito' : 'Desfazer', async () => {
+      try { await apiPost(`/owner/ficha-sales/${id}/${action}`); toast(done ? 'Baixa registrada!' : 'Baixa desfeita.'); route(); }
       catch(e) { handleApiError(e); }
     });
 };
