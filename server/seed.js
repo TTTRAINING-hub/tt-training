@@ -485,6 +485,79 @@ CREATE INDEX IF NOT EXISTS idx_anamnesis_responses_student
   ON anamnesis_responses (student_id, status);
 CREATE INDEX IF NOT EXISTS idx_anamnesis_responses_trainer
   ON anamnesis_responses (trainer_id, status);
+
+-- Lembretes (2026-12-27): configuração do personal (liga/desliga cada tipo
+-- e os prazos) e caixa de avisos do aluno dentro do app. Um aviso por
+-- aluno/tipo/dia (UNIQUE) — abrir a tela de novo no mesmo dia não duplica.
+-- O envio no WhatsApp é de 1 toque do personal (wa.me com texto pronto);
+-- envio automático exigiria a API oficial paga, que não temos.
+CREATE TABLE IF NOT EXISTS reminder_settings (
+  trainer_id INTEGER PRIMARY KEY REFERENCES trainers(id),
+  treino_hoje INTEGER NOT NULL DEFAULT 1,
+  vencimento INTEGER NOT NULL DEFAULT 1,
+  sumido INTEGER NOT NULL DEFAULT 1,
+  vencimento_dias INTEGER NOT NULL DEFAULT 3,
+  sumido_dias INTEGER NOT NULL DEFAULT 5,
+  updated_at ${TS()}
+);
+
+CREATE TABLE IF NOT EXISTS student_notices (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  kind TEXT NOT NULL,
+  notice_date TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  read_at ${TS()},
+  created_at ${TS()} NOT NULL,
+  UNIQUE (student_id, kind, notice_date)
+);
+CREATE INDEX IF NOT EXISTS idx_student_notices_student
+  ON student_notices (student_id, notice_date);
+
+-- Saúde e relógio (2026-12-27): registro rápido do aluno (peso, passos,
+-- sono, batimentos, medidas). origem: 'manual' | 'csv' | 'bluetooth'.
+-- Leitura automática de Apple Health/Google Fit exige app nativo; aqui é
+-- registro manual + importação de arquivo + Bluetooth do navegador.
+CREATE TABLE IF NOT EXISTS health_records (
+  id ${ID()},
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  record_date TEXT NOT NULL,
+  weight_kg REAL,
+  steps INTEGER,
+  sleep_hours REAL,
+  heart_rate INTEGER,
+  waist_cm REAL,
+  chest_cm REAL,
+  arm_cm REAL,
+  thigh_cm REAL,
+  origem TEXT NOT NULL DEFAULT 'manual',
+  created_at ${TS()} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_health_records_student
+  ON health_records (student_id, record_date);
+
+-- Vídeo próprio do personal (2026-12-27): arquivo MP4/WebM enviado pelo
+-- personal para um exercício, valendo só para ele e os alunos dele (igual
+-- ao override de YouTube, mas é o vídeo dele). Os bytes ficam no banco
+-- (base64), que é o armazenamento durável atual sem custo novo: o disco
+-- do plano gratuito do Render não garante permanência após deploy ou
+-- reinício, então arquivo em disco sumiria. Limite de 20 MB por vídeo.
+CREATE TABLE IF NOT EXISTS exercise_videos (
+  id ${ID()},
+  trainer_id INTEGER NOT NULL REFERENCES trainers(id),
+  exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+  mime TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  duration_seconds REAL,
+  data_base64 TEXT NOT NULL,
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()},
+  UNIQUE (trainer_id, exercise_id)
+);
+CREATE INDEX IF NOT EXISTS idx_exercise_videos_trainer
+  ON exercise_videos (trainer_id, exercise_id);
 `;
 
 function loadJson(file) {
@@ -652,6 +725,18 @@ async function seed() {
   } catch (_) { /* coluna já existe */ }
   await exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_ficha_credits_request ON ficha_credits (request_id) WHERE request_id IS NOT NULL'
+  );
+  // Lembretes/offline (2026-12-27): telefone do aluno para o botão de
+  // WhatsApp (wa.me) e id da ação offline na sessão — reenvio da fila do
+  // aparelho reconhece o mesmo id e não grava o treino duas vezes.
+  try {
+    await exec('ALTER TABLE students ADD COLUMN phone TEXT');
+  } catch (_) { /* coluna já existe */ }
+  try {
+    await exec('ALTER TABLE sessions ADD COLUMN client_action_id TEXT');
+  } catch (_) { /* coluna já existe */ }
+  await exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_action ON sessions (client_action_id) WHERE client_action_id IS NOT NULL'
   );
   return seedCatalog();
 }
