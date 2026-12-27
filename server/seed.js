@@ -378,9 +378,13 @@ CREATE TABLE IF NOT EXISTS muse_payment_nonces (
   created_at ${TS()} NOT NULL
 );
 
--- Assinatura automática no cartão (preapproval do Mercado Pago): a pessoa
--- cadastra o cartão uma vez dentro do TT e o Mercado Pago cobra todo mês
--- sozinho, igual aos concorrentes. Guardamos só últimos 4 dígitos/bandeira.
+-- Renovação automática OPCIONAL do Plano do Aluno (2026-12-27): só existe
+-- com escolha explícita do aluno na hora de pagar com cartão. É uma
+-- assinatura (preapproval) no Mercado Pago criada/cancelada/conferida pela
+-- rodada da Muse com a chave do cofre — nenhuma chave mora no Render e
+-- não há link de pagamento. Guardamos só bandeira/últimos 4 dígitos, o
+-- aceite (consent_at) e o token temporário até a assinatura ser criada
+-- (apagado em seguida). Número completo de cartão nunca entra no TT.
 CREATE TABLE IF NOT EXISTS mp_subscriptions (
   id ${ID()},
   user_type TEXT NOT NULL,
@@ -396,11 +400,44 @@ CREATE TABLE IF NOT EXISTS mp_subscriptions (
   payer_email TEXT,
   cancel_requested INTEGER NOT NULL DEFAULT 0,
   last_payment_id TEXT,
+  card_token TEXT,
+  consent_at ${TS()},
+  cancelled_at ${TS()},
+  next_charge_at ${TS()},
+  last_charge_status TEXT,
+  last_charge_at ${TS()},
+  retry_attempt INTEGER NOT NULL DEFAULT 0,
+  next_retry_at ${TS()},
+  grace_until ${TS()},
+  request_id INTEGER,
   created_at ${TS()} NOT NULL,
   updated_at ${TS()} NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mp_subscriptions_user
   ON mp_subscriptions (user_type, user_id, status);
+
+-- Cada cobrança da renovação automática: authorized_payment_id único =
+-- idempotência por ciclo. A mesma cobrança nunca libera 30 dias duas
+-- vezes, mesmo se a rodada repetir a conferência.
+CREATE TABLE IF NOT EXISTS mp_renewal_charges (
+  id ${ID()},
+  subscription_id INTEGER NOT NULL REFERENCES mp_subscriptions(id),
+  student_id INTEGER NOT NULL REFERENCES students(id),
+  authorized_payment_id TEXT UNIQUE NOT NULL,
+  payment_id TEXT,
+  status TEXT NOT NULL DEFAULT 'scheduled',
+  amount_cents INTEGER NOT NULL,
+  fee_cents INTEGER,
+  net_cents INTEGER,
+  debit_date ${TS()},
+  retry_attempt INTEGER NOT NULL DEFAULT 0,
+  next_retry_at ${TS()},
+  processed_at ${TS()},
+  created_at ${TS()} NOT NULL,
+  updated_at ${TS()} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mp_renewal_charges_student
+  ON mp_renewal_charges (student_id, created_at);
 
 -- Cartão salvo para pagar quando quiser (sem cobrança automática): a
 -- pessoa escolhe pagar a mensalidade, confirma com o código de segurança
@@ -734,6 +771,28 @@ async function seed() {
   } catch (_) { /* coluna já existe */ }
   try {
     await exec('ALTER TABLE sessions ADD COLUMN client_action_id TEXT');
+  } catch (_) { /* coluna já existe */ }
+  // Renovação automática opcional (2026-12-27): graça de 5 dias do aluno
+  // quando a cobrança automática recusa + colunas novas da assinatura.
+  try {
+    await exec(`ALTER TABLE students ADD COLUMN plan_grace_until ${TS()}`);
+  } catch (_) { /* coluna já existe */ }
+  for (const col of ['card_token', 'last_charge_status']) {
+    try {
+      await exec(`ALTER TABLE mp_subscriptions ADD COLUMN ${col} TEXT`);
+    } catch (_) { /* coluna já existe */ }
+  }
+  for (const col of ['consent_at', 'cancelled_at', 'next_charge_at',
+    'last_charge_at', 'next_retry_at', 'grace_until']) {
+    try {
+      await exec(`ALTER TABLE mp_subscriptions ADD COLUMN ${col} ${TS()}`);
+    } catch (_) { /* coluna já existe */ }
+  }
+  try {
+    await exec('ALTER TABLE mp_subscriptions ADD COLUMN retry_attempt INTEGER NOT NULL DEFAULT 0');
+  } catch (_) { /* coluna já existe */ }
+  try {
+    await exec('ALTER TABLE mp_subscriptions ADD COLUMN request_id INTEGER');
   } catch (_) { /* coluna já existe */ }
   await exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_action ON sessions (client_action_id) WHERE client_action_id IS NOT NULL'
