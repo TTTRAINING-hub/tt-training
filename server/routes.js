@@ -2575,7 +2575,12 @@ router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) 
       "SELECT * FROM subscription_requests WHERE trainer_id = $1 AND status = 'pending' ORDER BY created_at DESC",
       [trainer.id]
     );
+    const pendingCheckout = pending ? await get(
+      `SELECT status, checkout_url FROM trainer_mercado_pago_payments
+       WHERE request_id = $1 ORDER BY created_at DESC`, [pending.id]) : null;
     return res.json({
+      mercadoPagoEnabled: mercadoPagoEnabled(),
+      pendingCheckout: pendingCheckout ? { status: pendingCheckout.status, checkoutUrl: pendingCheckout.checkout_url || null } : null,
       plan: entitlement.plan,
       planName: entitlement.planName,
       // Com pedido pendente, o status é 'pending' para a tela mostrar a chave Pix.
@@ -2629,6 +2634,84 @@ router.post('/subscription/request', requireAuth, requireTrainer, async (req, re
   } catch (err) {
     return next(err);
   }
+});
+
+async function createTrainerRequest(trainer, plan) {
+  const existing = await get(
+    "SELECT * FROM subscription_requests WHERE trainer_id = $1 AND status = 'pending' ORDER BY created_at DESC",
+    [trainer.id]);
+  if (existing) return { conflict: existing.plan !== plan, request: existing };
+  const inserted = await run(
+    `INSERT INTO subscription_requests (trainer_id, plan, amount_cents, status, created_at, decided_at)
+     VALUES ($1,$2,$3,'pending',$4,NULL) RETURNING id`,
+    [trainer.id, plan, PLANS[plan].priceCents, nowIso()]);
+  return { request: await get('SELECT * FROM subscription_requests WHERE id = $1', [inserted.lastID]) };
+}
+function trainerRequestPublic(r){return{id:r.id,trainerId:r.trainer_id,plan:r.plan,amountCents:r.amount_cents,status:r.status,createdAt:r.created_at};}
+async function approveTrainerRequest(requestId){
+  const decidedAt=nowIso(); let result=null;
+  await withTransaction(async(tx)=>{
+    const request=await tx.get('SELECT * FROM subscription_requests WHERE id=$1',[requestId]);
+    if(!request){result={found:false};return;}
+    if(request.status==='approved'){result={found:true,alreadyApproved:true,request};return;}
+    if(request.status!=='pending'){result={found:true,conflict:true,request};return;}
+    const upd=await tx.run("UPDATE subscription_requests SET status='approved',decided_at=$1 WHERE id=$2 AND status='pending'",[decidedAt,request.id]);
+    if(!upd.changes){result={found:true,alreadyApproved:true,request};return;}
+    const trainer=await tx.get('SELECT * FROM trainers WHERE id=$1',[request.trainer_id]);
+    const base=trainer&&trainer.plan_paid_until&&new Date(trainer.plan_paid_until)>new Date()?new Date(trainer.plan_paid_until).getTime():Date.now();
+    const planPaidUntil=new Date(base+30*86400000).toISOString();
+    await tx.run('UPDATE trainers SET plan=$1,plan_paid_until=$2 WHERE id=$3',[request.plan,planPaidUntil,request.trainer_id]);
+    result={found:true,approved:true,request:{...request,status:'approved',decided_at:decidedAt},planPaidUntil,decidedAt};
+  });
+  if(result&&result.approved) await trackEvent('plan_paid',{trainerId:result.request.trainer_id,plan:result.request.plan,amountCents:result.request.amount_cents});
+  return result;
+}
+async function refundTrainerRequest(requestId){
+  const decidedAt=nowIso(); let result=null;
+  await withTransaction(async(tx)=>{
+    const request=await tx.get('SELECT * FROM subscription_requests WHERE id=$1',[requestId]);
+    if(!request){result={found:false};return;}
+    if(request.status==='refunded'){result={found:true,alreadyRefunded:true,request};return;}
+    if(request.status!=='approved'){result={found:true,conflict:true,request};return;}
+    const upd=await tx.run("UPDATE subscription_requests SET status='refunded',decided_at=$1 WHERE id=$2 AND status='approved'",[decidedAt,request.id]);
+    if(!upd.changes){result={found:true,alreadyRefunded:true,request};return;}
+    const trainer=await tx.get('SELECT * FROM trainers WHERE id=$1',[request.trainer_id]);
+    if(trainer&&trainer.plan_paid_until){
+      const reduced=new Date(trainer.plan_paid_until).getTime()-30*86400000;
+      await tx.run('UPDATE trainers SET plan_paid_until=$1 WHERE id=$2',[reduced>Date.now()?new Date(reduced).toISOString():null,request.trainer_id]);
+    }
+    result={found:true,refunded:true,request,decidedAt};
+  });
+  return result;
+}
+// POST /api/subscription/checkout {plan} — Mercado Pago do personal.
+router.post('/subscription/checkout', requireAuth, requireTrainer, async (req,res,next)=>{
+  try{
+    const plan=(req.body||{}).plan;
+    if(!plan||!PLANS[plan]) return bad(res,400,'VALIDATION','Plano inválido. Use "essencial", "pro" ou "academia".');
+    const created=await createTrainerRequest(req.auth.user,plan);
+    if(created.conflict) return bad(res,409,'PENDING_EXISTS','Você já tem outro plano aguardando pagamento.');
+    const request=created.request;
+    const reusable=await get(`SELECT * FROM trainer_mercado_pago_payments WHERE request_id=$1 AND status IN ('created','pending','in_process') AND checkout_url IS NOT NULL ORDER BY created_at DESC`,[request.id]);
+    if(reusable) return res.json({request:trainerRequestPublic(request),checkoutUrl:reusable.checkout_url,provider:'mercado_pago'});
+    if(!mercadoPago.isConfigured()){
+      const waiting=await get(`SELECT * FROM trainer_mercado_pago_payments WHERE request_id=$1 AND status IN ('awaiting_link','created','pending','in_process') ORDER BY created_at DESC`,[request.id]);
+      if(!waiting){
+        const externalReference=`tt-trainer-request-${request.id}-${crypto.randomUUID()}`; const now=nowIso();
+        await run(`INSERT INTO trainer_mercado_pago_payments (request_id,trainer_id,external_reference,status,amount_cents,created_at,updated_at) VALUES ($1,$2,$3,'awaiting_link',$4,$5,$6)`,[request.id,req.auth.user.id,externalReference,request.amount_cents,now,now]);
+      }
+      return res.status(202).json({request:trainerRequestPublic(request),checkoutUrl:null,checkoutPending:true,provider:'mercado_pago',message:'Pedido criado. O link de pagamento aparece nesta tela em até cerca de 10 minutos.'});
+    }
+    const externalReference=`tt-trainer-request-${request.id}-${crypto.randomUUID()}`; const now=nowIso();
+    const inserted=await run(`INSERT INTO trainer_mercado_pago_payments (request_id,trainer_id,external_reference,status,amount_cents,created_at,updated_at) VALUES ($1,$2,$3,'created',$4,$5,$6) RETURNING id`,[request.id,req.auth.user.id,externalReference,request.amount_cents,now,now]);
+    let preference;
+    try{preference=await mercadoPago.createPreference({request,trainer:req.auth.user,externalReference,baseUrl:mercadoPago.publicBaseUrl(req)});}
+    catch(_){await run("UPDATE trainer_mercado_pago_payments SET status='failed',updated_at=$1 WHERE id=$2",[nowIso(),inserted.lastID]);return bad(res,502,'MP_API_ERROR','Não consegui abrir o pagamento agora. Tente de novo ou use o Pix manual.');}
+    const checkoutUrl=preference.init_point||preference.sandbox_init_point||null;
+    if(!checkoutUrl){await run("UPDATE trainer_mercado_pago_payments SET status='failed',updated_at=$1 WHERE id=$2",[nowIso(),inserted.lastID]);return bad(res,502,'MP_API_ERROR','O Mercado Pago não devolveu o link de pagamento. Use o Pix manual.');}
+    await run(`UPDATE trainer_mercado_pago_payments SET preference_id=$1,checkout_url=$2,updated_at=$3 WHERE id=$4`,[preference.id?String(preference.id):null,checkoutUrl,nowIso(),inserted.lastID]);
+    return res.status(201).json({request:trainerRequestPublic(request),checkoutUrl,provider:'mercado_pago'});
+  }catch(err){return next(err);}
 });
 
 // ------------------------------------------------- plano do aluno e ficha avulsa
@@ -2830,16 +2913,23 @@ async function processMercadoPagoPayment(payment) {
   if (!payment || !payment.id || !payment.external_reference) {
     return { ignored: true, reason: 'missing_reference' };
   }
-  const attempt = await get(
+  let attempt = await get(
     'SELECT * FROM mercado_pago_payments WHERE external_reference = $1',
     [String(payment.external_reference)]
   );
+  let attemptTable = 'mercado_pago_payments';
+  if (!attempt) {
+    attempt = await get(
+      'SELECT * FROM trainer_mercado_pago_payments WHERE external_reference = $1',
+      [String(payment.external_reference)]);
+    attemptTable = 'trainer_mercado_pago_payments';
+  }
   if (!attempt) return { ignored: true, reason: 'unknown_reference' };
   const amounts = mercadoPago.paymentAmounts(payment);
   const status = String(payment.status || 'unknown');
   const now = nowIso();
   await run(
-    `UPDATE mercado_pago_payments
+    `UPDATE ${attemptTable}
      SET payment_id = $1, status = $2, fee_cents = $3, net_cents = $4,
          method = $5, updated_at = $6,
          approved_at = CASE WHEN $7 = 'approved' AND approved_at IS NULL THEN $8 ELSE approved_at END
@@ -2863,11 +2953,11 @@ async function processMercadoPagoPayment(payment) {
     return { ignored: true, reason: 'amount', attemptId: attempt.id };
   }
   if (status === 'approved') {
-    const approval = await approveStudentRequest(attempt.request_id);
+    const approval = attemptTable === 'trainer_mercado_pago_payments' ? await approveTrainerRequest(attempt.request_id) : await approveStudentRequest(attempt.request_id);
     return { processed: true, status, attemptId: attempt.id, approval };
   }
   if (['refunded', 'charged_back', 'cancelled'].includes(status)) {
-    const refund = await refundStudentRequest(attempt.request_id);
+    const refund = attemptTable === 'trainer_mercado_pago_payments' ? await refundTrainerRequest(attempt.request_id) : await refundStudentRequest(attempt.request_id);
     return { processed: true, status, attemptId: attempt.id, refund };
   }
   // pending/in_process/rejected: pedido continua pendente para nova
@@ -3107,8 +3197,13 @@ router.post('/muse/payments/sync', async (req, res, next) => {
         if (!/^https:\/\/(www\.)?mercadopago\.com(\.br)?\//.test(url)) {
           results.push({ type: cmd.type, ok: false, reason: 'url' }); continue;
         }
-        const upd = await run(
+        let upd = await run(
           `UPDATE mercado_pago_payments SET preference_id=$1, checkout_url=$2,
+             status='created', updated_at=$3
+           WHERE external_reference=$4 AND status IN ('awaiting_link','created')`,
+          [cmd.preferenceId ? String(cmd.preferenceId) : null, url, nowIso(), String(cmd.externalReference || '')]);
+        if (!upd.changes) upd = await run(
+          `UPDATE trainer_mercado_pago_payments SET preference_id=$1, checkout_url=$2,
              status='created', updated_at=$3
            WHERE external_reference=$4 AND status IN ('awaiting_link','created')`,
           [cmd.preferenceId ? String(cmd.preferenceId) : null, url, nowIso(), String(cmd.externalReference || '')]);
@@ -3123,12 +3218,19 @@ router.post('/muse/payments/sync', async (req, res, next) => {
       } else results.push({ type: cmd.type || null, ok: false, reason: 'unknown' });
     }
     const attempts = await query(
-      `SELECT mp.external_reference, mp.preference_id, mp.payment_id, mp.status,
-              mp.amount_cents, mp.checkout_url, mp.created_at, ssr.kind, ssr.status AS request_status
-       FROM mercado_pago_payments mp
-       JOIN student_subscription_requests ssr ON ssr.id = mp.request_id
-       WHERE ssr.status = 'pending' OR mp.status = 'approved'
-       ORDER BY mp.created_at DESC LIMIT 50`);
+      `SELECT * FROM (
+         SELECT mp.external_reference, mp.preference_id, mp.payment_id, mp.status,
+                mp.amount_cents, mp.checkout_url, mp.created_at, ssr.kind, ssr.status AS request_status
+         FROM mercado_pago_payments mp
+         JOIN student_subscription_requests ssr ON ssr.id = mp.request_id
+         WHERE ssr.status = 'pending' OR mp.status = 'approved'
+         UNION ALL
+         SELECT mp.external_reference, mp.preference_id, mp.payment_id, mp.status,
+                mp.amount_cents, mp.checkout_url, mp.created_at, ('trainer_' || sr.plan) AS kind, sr.status AS request_status
+         FROM trainer_mercado_pago_payments mp
+         JOIN subscription_requests sr ON sr.id = mp.request_id
+         WHERE sr.status = 'pending' OR mp.status = 'approved'
+       ) attempts ORDER BY created_at DESC LIMIT 50`);
     return res.json({ ok: true, results, attempts: attempts.map(a => ({
       externalReference: a.external_reference, preferenceId: a.preference_id,
       paymentId: a.payment_id, status: a.status, amountCents: a.amount_cents,
@@ -3543,40 +3645,13 @@ router.get('/owner/subscriptions', requireAuth, requireOwner, async (req, res, n
 // POST /api/owner/subscriptions/:id/release — aprova: plano + 30 dias pagos.
 router.post('/owner/subscriptions/:id/release', requireAuth, requireOwner, async (req, res, next) => {
   try {
-    const request = await get('SELECT * FROM subscription_requests WHERE id = $1', [req.params.id]);
-    if (!request) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
-    if (request.status !== 'pending') {
-      return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
-    }
-    const decidedAt = nowIso();
-    const paidUntil = addDaysIso(30);
-    await withTransaction(async (tx) => {
-      await tx.run(
-        "UPDATE subscription_requests SET status = 'approved', decided_at = $1 WHERE id = $2",
-        [decidedAt, request.id]
-      );
-      await tx.run(
-        'UPDATE trainers SET plan = $1, plan_paid_until = $2 WHERE id = $3',
-        [request.plan, paidUntil, request.trainer_id]
-      );
-    });
-    await trackEvent('plan_paid', {
-      trainerId: request.trainer_id,
-      plan: request.plan,
-      amountCents: request.amount_cents,
-    });
-    return res.json({
-      id: request.id,
-      status: 'approved',
-      plan: request.plan,
-      planPaidUntil: paidUntil,
-      decidedAt,
-    });
-  } catch (err) {
-    return next(err);
-  }
+    const result = await approveTrainerRequest(req.params.id);
+    if (!result.found) return bad(res, 404, 'NOT_FOUND', 'Pedido não encontrado.');
+    if (!result.approved) return bad(res, 409, 'ALREADY_DECIDED', 'Este pedido já foi decidido.');
+    return res.json({ id: result.request.id, status: 'approved', plan: result.request.plan,
+      planPaidUntil: result.planPaidUntil, decidedAt: result.decidedAt });
+  } catch (err) { return next(err); }
 });
-
 // POST /api/owner/subscriptions/:id/reject
 router.post('/owner/subscriptions/:id/reject', requireAuth, requireOwner, async (req, res, next) => {
   try {
