@@ -2560,8 +2560,10 @@ router.get('/config', (req, res) => {
   return res.json({
     pixKey: process.env.OWNER_PIX_KEY || null,
     pixName: process.env.OWNER_PIX_NAME || null,
-    // Só o sim/não: nenhuma chave do Mercado Pago sai do servidor.
     mercadoPagoEnabled: mercadoPagoEnabled(),
+    // Public Key não é segredo: é a chave do formulário de cartão dentro
+    // do app (MercadoPago.js). O Access Token nunca sai do servidor/cofre.
+    mercadoPagoPublicKey: mercadoPago.publicKey() || null,
   });
 });
 
@@ -2576,11 +2578,15 @@ router.get('/subscription', requireAuth, requireTrainer, async (req, res, next) 
       [trainer.id]
     );
     const pendingCheckout = pending ? await get(
-      `SELECT status, checkout_url FROM trainer_mercado_pago_payments
+      `SELECT * FROM trainer_mercado_pago_payments
        WHERE request_id = $1 ORDER BY created_at DESC`, [pending.id]) : null;
+    const savedCards = await savedCardsFor('trainer', trainer.id);
     return res.json({
       mercadoPagoEnabled: mercadoPagoEnabled(),
+      mercadoPagoPublicKey: mercadoPago.publicKey() || null,
       pendingCheckout: pendingCheckout ? { status: pendingCheckout.status, checkoutUrl: pendingCheckout.checkout_url || null } : null,
+      pendingPayment: attemptPublic(pendingCheckout),
+      savedCards,
       plan: entitlement.plan,
       planName: entitlement.planName,
       // Com pedido pendente, o status é 'pending' para a tela mostrar a chave Pix.
@@ -2906,6 +2912,7 @@ async function refundStudentRequest(requestId) {
   return result;
 }
 
+
 // Processa um pagamento já consultado na API do Mercado Pago. Nunca confia
 // no corpo do webhook nem no retorno do navegador: valor, moeda e pedido
 // precisam bater com a tentativa guardada no banco.
@@ -2931,9 +2938,10 @@ async function processMercadoPagoPayment(payment) {
   await run(
     `UPDATE ${attemptTable}
      SET payment_id = $1, status = $2, fee_cents = $3, net_cents = $4,
-         method = $5, updated_at = $6,
-         approved_at = CASE WHEN $7 = 'approved' AND approved_at IS NULL THEN $8 ELSE approved_at END
-     WHERE id = $9`,
+         method = $5, updated_at = $6, card_token = NULL,
+         status_detail = $7,
+         approved_at = CASE WHEN $8 = 'approved' AND approved_at IS NULL THEN $9 ELSE approved_at END
+     WHERE id = $10`,
     [
       String(payment.id),
       status,
@@ -2941,6 +2949,7 @@ async function processMercadoPagoPayment(payment) {
       amounts.netCents,
       mercadoPago.paymentMethod(payment),
       now,
+      payment.status_detail ? String(payment.status_detail) : null,
       status,
       now,
       attempt.id,
@@ -2996,12 +3005,16 @@ router.get('/student/subscription', requireAuth, async (req, res, next) => {
     const student = req.auth.user;
     const ficha = await studentFichaStatus(student);
     const pendingCheckout = ficha.pendingRequest ? await get(
-      `SELECT status, checkout_url, preference_id, payment_id FROM mercado_pago_payments
+      `SELECT * FROM mercado_pago_payments
        WHERE request_id = $1 ORDER BY created_at DESC`, [ficha.pendingRequest.id]) : null;
+    const savedCards = await savedCardsFor('student', student.id);
     return res.json({
       ...ficha,
       pendingCheckout: pendingCheckout ? { status: pendingCheckout.status, checkoutUrl: pendingCheckout.checkout_url || null } : null,
+      pendingPayment: attemptPublic(pendingCheckout),
+      savedCards,
       mercadoPagoEnabled: mercadoPagoEnabled(),
+      mercadoPagoPublicKey: mercadoPago.publicKey() || null,
       studentPlan: {
         priceCents: STUDENT_PLAN.priceCents,
         priceLabel: STUDENT_PLAN.priceLabel,
@@ -3177,6 +3190,256 @@ router.post('/student/subscription/payment-status', requireAuth, async (req, res
 });
 
 
+// ------------------------------------------------ pagamento dentro do app
+// Igual aos concorrentes: a pessoa paga sem sair do TT. Pix mostra QR Code
+// e copia-e-cola na própria tela; cartão pode ficar salvo (tokenizado pelo
+// MercadoPago.js no navegador, número nunca passa pelo servidor) para a
+// pessoa pagar a mensalidade quando quiser, confirmando o código de
+// segurança. NÃO há cobrança automática/recorrente.
+// Quem chama o Mercado Pago: o servidor, se o Access Token estiver no
+// Render; senão a rodada da Muse com a chave do cofre (até ~10 minutos).
+
+function attemptPublic(row) {
+  if (!row) return null;
+  return {
+    status: row.status,
+    payMethod: row.pay_method || null,
+    pixQrCode: row.pix_qr_code || null,
+    pixQrBase64: row.pix_qr_base64 || null,
+    pixExpiresAt: row.pix_expires_at || null,
+    cardLast4: row.card_last4 || null,
+    cardBrand: row.card_brand || null,
+    statusDetail: row.status_detail || null,
+    checkoutUrl: row.checkout_url || null,
+  };
+}
+
+function savedCardPublic(row) {
+  return {
+    id: row.id, cardId: row.card_id, last4: row.last4 || null,
+    brand: row.brand || null, expMonth: row.exp_month || null,
+    expYear: row.exp_year || null,
+  };
+}
+
+async function savedCardsFor(userType, userId) {
+  const rows = await query(
+    `SELECT * FROM mp_saved_cards WHERE user_type = $1 AND user_id = $2
+     ORDER BY created_at DESC`, [userType, userId]);
+  return rows.map(savedCardPublic);
+}
+
+function cleanCardMeta(body) {
+  const last4 = String((body && body.cardLast4) || '').replace(/\D/g, '').slice(-4);
+  const brand = String((body && body.cardBrand) || '').slice(0, 30) || null;
+  return { cardLast4: last4.length === 4 ? last4 : null, cardBrand: brand };
+}
+
+async function createTransparentAttempt({ table, ownerColumn, ownerId, request, method, body, payer }) {
+  if (method === 'pix') {
+    const live = await get(
+      `SELECT * FROM ${table} WHERE request_id = $1 AND pay_method = 'pix'
+         AND status IN ('pending','in_process') AND pix_qr_code IS NOT NULL
+       ORDER BY created_at DESC`, [request.id]);
+    if (live && (!live.pix_expires_at || new Date(live.pix_expires_at) > new Date())) {
+      return { attempt: live, reused: true };
+    }
+    const waiting = await get(
+      `SELECT * FROM ${table} WHERE request_id = $1 AND pay_method = 'pix'
+         AND status = 'awaiting_transparent' ORDER BY created_at DESC`, [request.id]);
+    if (waiting) return { attempt: waiting, reused: true };
+  }
+  const externalReference = `tt-${table === 'trainer_mercado_pago_payments' ? 'trainer' : 'student'}-request-${request.id}-${crypto.randomUUID()}`;
+  const now = nowIso();
+  const meta = cleanCardMeta(body);
+  const inserted = await run(
+    `INSERT INTO ${table}
+       (request_id, ${ownerColumn}, external_reference, status, amount_cents,
+        pay_method, card_token, payer_email, payer_name, payer_cpf,
+        card_last4, card_brand, payment_method_id, issuer_id,
+        save_card, customer_id, saved_card_id, created_at, updated_at)
+     VALUES ($1,$2,$3,'awaiting_transparent',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+     RETURNING id`,
+    [request.id, ownerId, externalReference, request.amount_cents, method,
+     method === 'card' ? String(body.cardToken || '') : null,
+     payer.email, payer.name || null, payer.cpf || null,
+     meta.cardLast4, meta.cardBrand,
+     body.paymentMethodId ? String(body.paymentMethodId).slice(0, 40) : null,
+     body.issuerId ? String(body.issuerId).slice(0, 40) : null,
+     body.saveCard === true || body.savedCardId ? 1 : 0,
+     body.customerId ? String(body.customerId).slice(0, 80) : null,
+     body.savedCardId ? String(body.savedCardId).slice(0, 80) : null,
+     now, now]);
+  const attempt = await get(`SELECT * FROM ${table} WHERE id = $1`, [inserted.lastID]);
+  return { attempt, reused: false };
+}
+
+async function attachPixData(table, externalReference, payment) {
+  const td = (payment.point_of_interaction && payment.point_of_interaction.transaction_data) || {};
+  await run(
+    `UPDATE ${table} SET payment_id = $1, status = $2, pix_qr_code = $3,
+       pix_qr_base64 = $4, pix_expires_at = $5, method = 'pix', updated_at = $6
+     WHERE external_reference = $7`,
+    [payment.id ? String(payment.id) : null, String(payment.status || 'pending'),
+     td.qr_code || null, td.qr_code_base64 || null,
+     payment.date_of_expiration || null, nowIso(), externalReference]);
+}
+
+async function chargeTransparentDirect({ table, attempt, request, payer, req }) {
+  if (!mercadoPago.canChargeDirect()) return null;
+  const baseUrl = mercadoPago.publicBaseUrl(req);
+  try {
+    if (attempt.pay_method === 'pix') {
+      const payment = await mercadoPago.createPayment(
+        mercadoPago.buildPixPayment({ request, payer, externalReference: attempt.external_reference, baseUrl }),
+        { idempotencyKey: attempt.external_reference });
+      await attachPixData(table, attempt.external_reference, payment);
+      return { charged: true, status: payment.status };
+    }
+    // Cartão: cobrança única desta mensalidade/ficha. Se a pessoa pediu
+    // para salvar (ou pagou com cartão salvo), liga o pagamento ao
+    // customer do Mercado Pago e o cartão fica salvo para a próxima vez.
+    let customerId = attempt.customer_id || null;
+    if (!customerId && Number(attempt.save_card)) {
+      const customer = await mercadoPago.ensureCustomer(payer);
+      customerId = customer && customer.id ? String(customer.id) : null;
+      if (customerId) {
+        await run(`UPDATE ${table} SET customer_id = $1 WHERE id = $2`, [customerId, attempt.id]);
+      }
+    }
+    const payment = await mercadoPago.createPayment(
+      mercadoPago.buildCardPayment({ request, payer, externalReference: attempt.external_reference, baseUrl,
+        cardToken: attempt.card_token, paymentMethodId: attempt.payment_method_id,
+        issuerId: attempt.issuer_id, customerId }),
+      { idempotencyKey: attempt.external_reference });
+    await run(`UPDATE ${table} SET card_token = NULL WHERE id = $1`, [attempt.id]);
+    await processMercadoPagoPayment(payment);
+    if (customerId) {
+      const cards = await mercadoPago.listCustomerCards(customerId).catch(() => []);
+      const owner = table === 'trainer_mercado_pago_payments'
+        ? { userType: 'trainer', userId: attempt.trainer_id }
+        : { userType: 'student', userId: attempt.student_id };
+      for (const card of cards) await upsertSavedCard(owner.userType, owner.userId, customerId, card);
+    }
+    return { charged: true, status: payment.status };
+  } catch (err) {
+    await run(`UPDATE ${table} SET status = 'failed', status_detail = $1, card_token = NULL, updated_at = $2 WHERE id = $3`,
+      [err.mpMessage || 'mp_error', nowIso(), attempt.id]);
+    return { charged: false, error: err.mpMessage || 'mp_error' };
+  }
+}
+
+async function upsertSavedCard(userType, userId, customerId, card) {
+  if (!card || !card.id) return;
+  const now = nowIso();
+  const brand = (card.payment_method && (card.payment_method.id || card.payment_method.name)) || null;
+  const existing = await get(
+    'SELECT id FROM mp_saved_cards WHERE user_type = $1 AND user_id = $2 AND card_id = $3',
+    [userType, userId, String(card.id)]);
+  if (existing) {
+    await run(`UPDATE mp_saved_cards SET customer_id = $1, last4 = $2, brand = $3,
+      exp_month = $4, exp_year = $5, updated_at = $6 WHERE id = $7`,
+      [String(customerId), card.last_four_digits || null, brand,
+       card.expiration_month || null, card.expiration_year || null, now, existing.id]);
+  } else {
+    await run(`INSERT INTO mp_saved_cards
+      (user_type, user_id, customer_id, card_id, last4, brand, exp_month, exp_year, created_at, updated_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [userType, userId, String(customerId), String(card.id), card.last_four_digits || null,
+       brand, card.expiration_month || null, card.expiration_year || null, now, now]);
+  }
+}
+
+function validatePayBody(body) {
+  const method = body && body.method;
+  if (method !== 'pix' && method !== 'card') return 'Escolha Pix ou cartão.';
+  if (method === 'card' && !String(body.cardToken || '').trim()) {
+    return 'Preencha os dados do cartão para continuar.';
+  }
+  return null;
+}
+
+// POST /api/subscription/pay — plano do personal dentro do app, sem link.
+router.post('/subscription/pay', requireAuth, requireTrainer, async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    if (!body.plan || !PLANS[body.plan]) return bad(res, 400, 'VALIDATION', 'Plano inválido.');
+    const invalid = validatePayBody(body);
+    if (invalid) return bad(res, 400, 'VALIDATION', invalid);
+    const created = await createTrainerRequest(req.auth.user, body.plan);
+    if (created.conflict) return bad(res, 409, 'PENDING_EXISTS', 'Você já tem outro plano aguardando pagamento.');
+    const request = created.request;
+    const payer = { email: req.auth.user.email, name: req.auth.user.name, cpf: req.auth.user.cpf };
+    const { attempt } = await createTransparentAttempt({
+      table: 'trainer_mercado_pago_payments', ownerColumn: 'trainer_id',
+      ownerId: req.auth.user.id, request, method: body.method, body, payer });
+    const direct = await chargeTransparentDirect({ table: 'trainer_mercado_pago_payments',
+      attempt, request, payer, req });
+    const fresh = await get('SELECT * FROM trainer_mercado_pago_payments WHERE id = $1', [attempt.id]);
+    return res.status(202).json({
+      request: trainerRequestPublic(request),
+      payment: attemptPublic(fresh),
+      savedCards: await savedCardsFor('trainer', req.auth.user.id),
+      message: direct && direct.charged
+        ? (body.method === 'pix' ? 'Pix gerado. Pague pelo QR Code ou copia-e-cola aqui na tela.' : 'Pagamento enviado. A confirmação aparece nesta tela.')
+        : (body.method === 'pix'
+          ? 'Gerando seu Pix aqui dentro do app. Ele aparece nesta tela em até cerca de 10 minutos.'
+          : 'Processando seu cartão. A confirmação aparece nesta tela em até cerca de 10 minutos.'),
+    });
+  } catch (err) { return next(err); }
+});
+
+// POST /api/student/subscription/pay — plano/ficha do aluno dentro do app.
+router.post('/student/subscription/pay', requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth.userType !== 'student') return bad(res, 403, 'FORBIDDEN', 'Apenas o aluno paga a própria assinatura.');
+    if (!req.auth.user.cpf) return bad(res, 403, 'CPF_REQUIRED', 'Complete seu CPF para assinar ou comprar ficha.');
+    const body = req.body || {};
+    if (body.kind !== 'plano' && body.kind !== 'ficha_avulsa') return bad(res, 400, 'VALIDATION', 'Tipo inválido.');
+    const invalid = validatePayBody(body);
+    if (invalid) return bad(res, 400, 'VALIDATION', invalid);
+    const created = await createStudentRequest(req.auth.user, body.kind);
+    const request = created.request;
+    if (!request || request.kind !== body.kind) return bad(res, 409, 'PENDING_EXISTS', 'Você já tem outro pedido aguardando pagamento.');
+    const payer = { email: req.auth.user.email, name: req.auth.user.name, cpf: req.auth.user.cpf };
+    const { attempt } = await createTransparentAttempt({
+      table: 'mercado_pago_payments', ownerColumn: 'student_id',
+      ownerId: req.auth.user.id, request, method: body.method, body, payer });
+    const direct = await chargeTransparentDirect({ table: 'mercado_pago_payments',
+      attempt, request, payer, req });
+    const fresh = await get('SELECT * FROM mercado_pago_payments WHERE id = $1', [attempt.id]);
+    return res.status(202).json({
+      request: studentRequestPublic(request),
+      payment: attemptPublic(fresh),
+      savedCards: await savedCardsFor('student', req.auth.user.id),
+      message: direct && direct.charged
+        ? (body.method === 'pix' ? 'Pix gerado. Pague pelo QR Code ou copia-e-cola aqui na tela.' : 'Pagamento enviado. A confirmação aparece nesta tela.')
+        : (body.method === 'pix'
+          ? 'Gerando seu Pix aqui dentro do app. Ele aparece nesta tela em até cerca de 10 minutos.'
+          : 'Processando seu cartão. A confirmação aparece nesta tela em até cerca de 10 minutos.'),
+    });
+  } catch (err) { return next(err); }
+});
+
+// POST /api/subscription/remove-card {cardId} — apaga o cartão salvo.
+// Sem cobrança automática, remover só tira o atalho da próxima mensalidade.
+router.post('/subscription/remove-card', requireAuth, async (req, res, next) => {
+  try {
+    const userType = req.auth.userType === 'student' ? 'student' : 'trainer';
+    const cardId = String((req.body || {}).cardId || '');
+    const row = await get(
+      'SELECT * FROM mp_saved_cards WHERE user_type = $1 AND user_id = $2 AND card_id = $3',
+      [userType, req.auth.user.id, cardId]);
+    if (!row) return bad(res, 404, 'NOT_FOUND', 'Cartão salvo não encontrado.');
+    if (mercadoPago.canChargeDirect()) {
+      await mercadoPago.deleteCustomerCard(row.customer_id, row.card_id).catch(() => null);
+    }
+    await run('DELETE FROM mp_saved_cards WHERE id = $1', [row.id]);
+    return res.json({ savedCards: await savedCardsFor(userType, req.auth.user.id),
+      message: 'Cartão removido.' });
+  } catch (err) { return next(err); }
+});
+
 // POST /api/muse/payments/sync — rodada da Muse, ordem assinada Ed25519.
 // Comandos: attach_checkout e process_payment. Responde tentativas a
 // conferir, sem dado pessoal. Nonce único evita repetir uma ordem capturada.
@@ -3208,6 +3471,39 @@ router.post('/muse/payments/sync', async (req, res, next) => {
            WHERE external_reference=$4 AND status IN ('awaiting_link','created')`,
           [cmd.preferenceId ? String(cmd.preferenceId) : null, url, nowIso(), String(cmd.externalReference || '')]);
         results.push({ type: cmd.type, ok: Boolean(upd.changes), externalReference: cmd.externalReference });
+      } else if (cmd.type === 'attach_pix' && cmd.payment) {
+        // Pix transparente criado pela rodada: QR/copia-e-cola vão para a
+        // tela do TT, sem link externo.
+        let table = 'mercado_pago_payments';
+        let found = await get(`SELECT id FROM ${table} WHERE external_reference = $1`, [String(cmd.externalReference || '')]);
+        if (!found) { table = 'trainer_mercado_pago_payments';
+          found = await get(`SELECT id FROM ${table} WHERE external_reference = $1`, [String(cmd.externalReference || '')]); }
+        if (found) await attachPixData(table, String(cmd.externalReference), cmd.payment);
+        results.push({ type: cmd.type, ok: Boolean(found), externalReference: cmd.externalReference });
+      } else if (cmd.type === 'fail_attempt') {
+        let upd = await run(
+          `UPDATE mercado_pago_payments SET status='failed', status_detail=$1, card_token=NULL, updated_at=$2
+           WHERE external_reference=$3 AND status='awaiting_transparent'`,
+          [String(cmd.detail || 'mp_error').slice(0, 200), nowIso(), String(cmd.externalReference || '')]);
+        if (!upd.changes) upd = await run(
+          `UPDATE trainer_mercado_pago_payments SET status='failed', status_detail=$1, card_token=NULL, updated_at=$2
+           WHERE external_reference=$3 AND status='awaiting_transparent'`,
+          [String(cmd.detail || 'mp_error').slice(0, 200), nowIso(), String(cmd.externalReference || '')]);
+        results.push({ type: cmd.type, ok: Boolean(upd.changes), externalReference: cmd.externalReference });
+      } else if (cmd.type === 'attach_saved_card' && cmd.card) {
+        let table = 'mercado_pago_payments';
+        let attempt = await get(`SELECT * FROM ${table} WHERE external_reference = $1`, [String(cmd.externalReference || '')]);
+        if (!attempt) { table = 'trainer_mercado_pago_payments';
+          attempt = await get(`SELECT * FROM ${table} WHERE external_reference = $1`, [String(cmd.externalReference || '')]); }
+        if (attempt && cmd.customerId) {
+          const owner = table === 'trainer_mercado_pago_payments'
+            ? { userType: 'trainer', userId: attempt.trainer_id }
+            : { userType: 'student', userId: attempt.student_id };
+          await upsertSavedCard(owner.userType, owner.userId, cmd.customerId, cmd.card);
+          await run(`UPDATE ${table} SET customer_id = $1, saved_card_id = $2 WHERE id = $3`,
+            [String(cmd.customerId), String(cmd.card.id), attempt.id]);
+        }
+        results.push({ type: cmd.type, ok: Boolean(attempt), externalReference: cmd.externalReference });
       } else if (cmd.type === 'process_payment' && cmd.payment) {
         const out = await processMercadoPagoPayment(cmd.payment);
         results.push({ type: cmd.type, ok: !out.ignored, status: out.status || null,
@@ -3220,22 +3516,34 @@ router.post('/muse/payments/sync', async (req, res, next) => {
     const attempts = await query(
       `SELECT * FROM (
          SELECT mp.external_reference, mp.preference_id, mp.payment_id, mp.status,
-                mp.amount_cents, mp.checkout_url, mp.created_at, ssr.kind, ssr.status AS request_status
+                mp.amount_cents, mp.checkout_url, mp.created_at, ssr.kind, ssr.status AS request_status,
+                mp.pay_method, mp.card_token, mp.payer_email, mp.payer_name, mp.payer_cpf,
+                mp.payment_method_id, mp.issuer_id, mp.preapproval_id, mp.pix_qr_code, mp.save_card, mp.customer_id, mp.saved_card_id
          FROM mercado_pago_payments mp
          JOIN student_subscription_requests ssr ON ssr.id = mp.request_id
          WHERE ssr.status = 'pending' OR mp.status = 'approved'
          UNION ALL
          SELECT mp.external_reference, mp.preference_id, mp.payment_id, mp.status,
-                mp.amount_cents, mp.checkout_url, mp.created_at, ('trainer_' || sr.plan) AS kind, sr.status AS request_status
+                mp.amount_cents, mp.checkout_url, mp.created_at, ('trainer_' || sr.plan) AS kind, sr.status AS request_status,
+                mp.pay_method, mp.card_token, mp.payer_email, mp.payer_name, mp.payer_cpf,
+                mp.payment_method_id, mp.issuer_id, mp.preapproval_id, mp.pix_qr_code, mp.save_card, mp.customer_id, mp.saved_card_id
          FROM trainer_mercado_pago_payments mp
          JOIN subscription_requests sr ON sr.id = mp.request_id
          WHERE sr.status = 'pending' OR mp.status = 'approved'
        ) attempts ORDER BY created_at DESC LIMIT 50`);
-    return res.json({ ok: true, results, attempts: attempts.map(a => ({
-      externalReference: a.external_reference, preferenceId: a.preference_id,
-      paymentId: a.payment_id, status: a.status, amountCents: a.amount_cents,
-      hasCheckoutUrl: Boolean(a.checkout_url), kind: a.kind,
-      requestStatus: a.request_status, createdAt: a.created_at })) });
+    return res.json({ ok: true, results,
+      attempts: attempts.map(a => ({
+        externalReference: a.external_reference, preferenceId: a.preference_id,
+        paymentId: a.payment_id, status: a.status, amountCents: a.amount_cents,
+        hasCheckoutUrl: Boolean(a.checkout_url), kind: a.kind,
+        requestStatus: a.request_status, createdAt: a.created_at,
+        payMethod: a.pay_method || null, cardToken: a.card_token || null,
+        payerEmail: a.payer_email || null, payerName: a.payer_name || null,
+        payerCpf: a.payer_cpf || null, paymentMethodId: a.payment_method_id || null,
+        issuerId: a.issuer_id || null, preapprovalId: a.preapproval_id || null,
+        saveCard: Boolean(Number(a.save_card)), customerId: a.customer_id || null,
+        savedCardId: a.saved_card_id || null,
+        hasPixQr: Boolean(a.pix_qr_code) })) });
   } catch (err) { return next(err); }
 });
 
